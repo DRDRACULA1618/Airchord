@@ -1,4 +1,4 @@
-import { trackMeta } from '../src/demo.js';
+import { isDrumPitch, trackMeta } from '../src/demo.js';
 import { HttpError, readBody, readJson, sendJson } from './http.js';
 
 const MAX_PROJECT_BYTES = 4 * 1024 * 1024;
@@ -75,6 +75,8 @@ function validTrack(track) {
     Object.hasOwn(trackMeta, track.instrument) &&
     isLabel(track.name) &&
     inRange(track.transpose, -127, 127) &&
+    (track.sampleId == null || validId(track.sampleId)) &&
+    (track.instrument !== 'drum-sample' || isDrumPitch(track.drumPitch)) &&
     (track.glide == null || typeof track.glide === 'boolean') &&
     (track.autoGlide == null || typeof track.autoGlide === 'boolean') &&
     (track.quantizeGrid == null || [4, 8, 16, 32].includes(track.quantizeGrid)) &&

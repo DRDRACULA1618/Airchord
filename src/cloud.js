@@ -86,9 +86,11 @@ function sameProject(first, second) {
 }
 
 function recordingIds(project) {
-  return new Set(project?.tracks?.flatMap((track) => (track.clips || [])
-    .filter((clip) => typeof clip.recordingId === 'string' && clip.recordingId)
-    .map((clip) => clip.recordingId)) || []);
+  const ids = (project?.tracks ?? []).flatMap((track) => [
+    track.sampleId,
+    ...(track.clips ?? []).map((clip) => clip.recordingId),
+  ]);
+  return new Set(ids.filter((id) => typeof id === 'string' && id));
 }
 
 function openState(storageKey) {

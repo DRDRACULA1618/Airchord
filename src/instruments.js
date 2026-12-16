@@ -283,7 +283,45 @@ function addNoise(context, buffer, noise, pitch, curve, when, length, input) {
   return source
 }
 
+function sampleFallback(pitch) {
+  if (!Number.isFinite(pitch) || pitch === 35 || pitch === 36) return 'kick'
+  if (pitch === 37 || pitch === 38 || pitch === 40) return 'snare'
+  return 'clap'
+}
+
+function createSampleVoice(context, master, sample, note, { when, duration, elapsed, volume }) {
+  const length = Math.min(duration, sample.duration - elapsed)
+  if (length <= 0) return null
+
+  const source = context.createBufferSource()
+  const output = context.createGain()
+  source.buffer = sample
+  output.gain.value = volume * velocityGain(note.velocity)
+  source.connect(output).connect(master)
+
+  let stopped = false
+  const voice = {
+    onEnded: null,
+    stop() {
+      if (stopped) return
+      stopped = true
+      const now = context.currentTime
+      output.gain.setTargetAtTime(0, now, 0.005)
+      source.stop(Math.min(when + length, now + 0.02))
+    },
+  }
+  source.onended = () => {
+    stopped = true
+    source.disconnect()
+    output.disconnect()
+    voice.onEnded?.()
+  }
+  source.start(when, elapsed, length)
+  return voice
+}
+
 function createVoice(context, master, noiseBuffer, instrument, note, timing) {
+  if (timing.sampleBuffer) return createSampleVoice(context, master, timing.sampleBuffer, note, timing)
   const profile = profiles[instrument] ?? profiles['soft-lead']
   const { when, duration, elapsed, glideFrom, glideTime, volume } = timing
   const length = Math.min(duration, (profile.maximum ?? Infinity) - elapsed)
@@ -369,56 +407,70 @@ function createMaster(context) {
   return master
 }
 
-function trackEvents(tracks, offset = 0) {
+function trackEvents(tracks, { offset = 0, duration } = {}) {
+  const timelineEnd = Number.isFinite(duration) ? offset + Math.max(0, duration) : Infinity
+  let end = Number.isFinite(timelineEnd) ? timelineEnd : offset
   const events = []
   for (const track of tracks) {
     const volume = clamp(track.volume ?? 0.85, 0, 1)
     if (track.muted || volume === 0) continue
-    const notes = (track.notes ?? []).filter((note) => Number.isFinite(note.pitch) && Number.isFinite(note.start)
-      && note.start >= 0 && Number.isFinite(note.duration) && note.duration > 0)
+    const oneShot = track.instrument === 'drum-sample'
+    const bufferLength = track.sampleBuffer?.duration
+    const sampleBuffer = oneShot && Number.isFinite(bufferLength) && bufferLength > 0 ? track.sampleBuffer : undefined
+    const instrument = oneShot && !sampleBuffer ? sampleFallback(track.drumPitch) : track.instrument
+    const notes = (track.notes ?? []).filter((note) => Number.isFinite(note.start) && note.start >= 0 && (
+      oneShot || (Number.isFinite(note.pitch) && Number.isFinite(note.duration) && note.duration > 0)
+    ))
     notes.sort((first, second) => first.start - second.start)
     const glideTime = clamp(track.glideTime ?? 0.115, 0.01, 0.6)
-    const phrases = track.autoGlide && !track.percussion && !profiles[track.instrument]?.percussion
+    const phrases = track.autoGlide && !oneShot && !track.percussion && !profiles[instrument]?.percussion
       ? joinLegatoNotes(notes, glideTime)
       : notes
+    const glide = track.glide && !oneShot
     let previous
-    for (const note of phrases) {
+    for (const source of phrases) {
+      if (source.start >= timelineEnd) break
+      const note = oneShot ? {
+        pitch: profiles[instrument]?.defaultPitch ?? 36,
+        start: source.start,
+        duration: sampleBuffer ? bufferLength : profiles[instrument].preview,
+        velocity: source.velocity,
+      } : source
       const legato = previous && note.start - previous.start > 0.015
         && note.start - noteEnd(previous) < 0.22
-      const glideFrom = track.glide && legato ? endingPitch(previous) : undefined
+      const glideFrom = glide && legato ? endingPitch(previous) : undefined
       previous = note
-      if (noteEnd(note) > offset) {
-        events.push({ instrument: track.instrument, note: track.glide || note.velocities ? note : { ...note, bends: [] }, glideFrom, glideTime, volume })
-      }
+      const eventEnd = oneShot ? noteEnd(note) : Math.min(timelineEnd, noteEnd(note))
+      if (eventEnd <= offset) continue
+      events.push({ instrument, note: glide || note.velocities ? note : { ...note, bends: [] }, end: eventEnd, sampleBuffer, glideFrom, glideTime, volume })
+      end = Math.max(end, eventEnd)
     }
   }
-  return events.sort((first, second) => first.note.start - second.note.start)
+  events.sort((first, second) => first.note.start - second.note.start)
+  return { events, timelineEnd, end }
 }
 
 export async function renderInstrumentMix(tracks, { duration, recordings = [], sampleRate = 44100 } = {}) {
   const OfflineAudioContext = globalThis.OfflineAudioContext ?? globalThis.webkitOfflineAudioContext
   if (!OfflineAudioContext) throw new Error('L’export audio n’est pas disponible dans ce navigateur.')
 
-  const events = trackEvents(tracks)
+  const { events, timelineEnd, end } = trackEvents(tracks, { duration })
   const audioClips = recordings.filter((clip) => clip.buffer?.duration > 0 && Number.isFinite(clip.start) && clip.start >= 0)
     .map((clip) => ({ ...clip, rate: Number.isFinite(clip.rate) && clip.rate > 0 ? clip.rate : 1 }))
-  const instrumentEnd = events.reduce((latest, { note }) => Math.max(latest, noteEnd(note)), 0)
   const recordingEnd = audioClips.reduce((latest, clip) => Math.max(latest, clip.start + clip.buffer.duration / clip.rate), 0)
-  const length = Number.isFinite(duration) ? Math.max(0, duration) : Math.max(instrumentEnd, recordingEnd)
+  const length = Math.max(end, Math.min(recordingEnd, timelineEnd))
   const context = new OfflineAudioContext(2, Math.ceil((length + 0.6) * sampleRate), sampleRate)
   const master = createMaster(context)
   let noise
 
-  for (const { instrument, note, glideFrom, glideTime, volume } of events) {
-    const playDuration = Math.min(noteEnd(note), length) - note.start
-    if (playDuration <= 0) continue
+  for (const { instrument, note, end: eventEnd, sampleBuffer, glideFrom, glideTime, volume } of events) {
     createVoice(context, master, () => (noise ??= createNoise(context)), instrument, note, {
-      when: note.start, duration: playDuration, elapsed: 0, glideFrom, glideTime, volume,
+      when: note.start, duration: eventEnd - note.start, elapsed: 0, sampleBuffer, glideFrom, glideTime, volume,
     })
   }
 
   for (const { buffer, start, rate, volume = 1 } of audioClips) {
-    if (start >= length || volume <= 0) continue
+    if (start >= timelineEnd || volume <= 0) continue
     const source = context.createBufferSource()
     const gain = context.createGain()
     source.buffer = buffer
@@ -426,7 +478,7 @@ export async function renderInstrumentMix(tracks, { duration, recordings = [], s
     gain.gain.value = clamp(volume, 0, 1)
     source.connect(gain).connect(master)
     source.start(start)
-    if (start + buffer.duration / rate > length) source.stop(length)
+    if (start + buffer.duration / rate > timelineEnd) source.stop(timelineEnd)
   }
 
   return context.startRendering()
@@ -487,16 +539,29 @@ export function createInstrumentEngine() {
     const request = stopRequest
     const audio = await resume()
     if (request !== stopRequest) return
-    const profile = profiles[instrument] ?? profiles['soft-lead']
-    const midiPitch = pitch ?? profile.defaultPitch
+    const oneShot = instrument === 'drum-sample'
+    const preset = oneShot ? sampleFallback(pitch) : instrument
+    const profile = profiles[preset] ?? profiles['soft-lead']
+    const midiPitch = oneShot ? profile.defaultPitch : pitch ?? profile.defaultPitch
     const when = audio.currentTime + 0.01
     const previous = lastPreview.get(trackId)
-    const glideFrom = glide && previous?.instrument === instrument && when - previous.when < 0.55 ? previous.pitch : undefined
-    lastPreview.set(trackId, { instrument, pitch: midiPitch, when })
+    const glideFrom = glide && !oneShot && previous?.instrument === instrument && when - previous.when < 0.55 ? previous.pitch : undefined
+    lastPreview.set(trackId, { instrument: preset, pitch: midiPitch, when })
     const midiVelocity = velocity > 0 && velocity <= 1 ? Math.round(velocity * 127) : velocity
-    schedule(instrument, { pitch: midiPitch, velocity: midiVelocity }, {
+    schedule(preset, { pitch: midiPitch, velocity: midiVelocity }, {
       when, duration: Math.max(0.025, duration ?? profile.preview), elapsed: 0,
       glideFrom, glideTime: clamp(glideTime, 0.01, 0.6), volume: clamp(volume, 0, 1),
+    })
+  }
+
+  async function previewSample(sampleBuffer, { velocity = 100, volume = 1 } = {}) {
+    if (!sampleBuffer || !Number.isFinite(sampleBuffer.duration) || sampleBuffer.duration <= 0) return
+    const request = stopRequest
+    const audio = await resume()
+    if (request !== stopRequest) return
+    schedule('drum-sample', { velocity }, {
+      when: audio.currentTime + 0.01, duration: sampleBuffer.duration, elapsed: 0,
+      sampleBuffer, volume: clamp(volume, 0, 1),
     })
   }
 
@@ -507,10 +572,8 @@ export function createInstrumentEngine() {
     if (request !== playRequest) return null
 
     const from = Math.max(0, offset)
-    const events = trackEvents(tracks, from)
-    const inferredEnd = events.reduce((latest, { note }) => Math.max(latest, noteEnd(note)), from)
-    const length = Math.max(0, duration ?? inferredEnd - from)
-    const end = from + length
+    const { events, end } = trackEvents(tracks, { offset: from, duration })
+    const length = end - from
     const startTime = audio.currentTime + 0.035
     const session = { voices: new Set(), timer: null }
     playback = session
@@ -526,14 +589,14 @@ export function createInstrumentEngine() {
       }
       const horizon = Math.min(position + 0.16, end)
       while (index < events.length && events[index].note.start < horizon) {
-        const { instrument, note, glideFrom, glideTime, volume } = events[index]
+        const { instrument, note, end: eventEnd, sampleBuffer, glideFrom, glideTime, volume } = events[index]
         index += 1
         const start = Math.max(note.start, from, position)
-        const playDuration = Math.min(noteEnd(note), end) - start
+        const playDuration = eventEnd - start
         if (playDuration <= 0) continue
         schedule(instrument, note, {
           when: startTime + start - from, duration: playDuration,
-          elapsed: start - note.start, glideFrom, glideTime, volume,
+          elapsed: start - note.start, sampleBuffer, glideFrom, glideTime, volume,
         }, session.voices)
       }
     }
@@ -543,5 +606,5 @@ export function createInstrumentEngine() {
     return { startTime, duration: length, offset: from }
   }
 
-  return { getContext, resume, preview, play, stop }
+  return { getContext, resume, preview, previewSample, play, stop }
 }

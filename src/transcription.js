@@ -1,3 +1,5 @@
+import { isDrumPitch, trackMeta } from './demo.js';
+
 const MIN_VOICE_HZ = 55;
 const MAX_VOICE_HZ = 1100;
 const ANALYSIS_RATE = 8000;
@@ -365,11 +367,17 @@ function pitchBendRange(channel, range) {
 }
 
 function midiInstrument(track) {
-  return MIDI_INSTRUMENTS[track.instrument ?? track.instrumentId ?? track.id] ?? {};
+  const instrument = track.instrument ?? track.instrumentId ?? track.id;
+  if (instrument === 'drum-sample') {
+    const drumPitch = isDrumPitch(track.drumPitch) ? track.drumPitch : trackMeta[instrument].drumPitch;
+    return { drumPitch, percussion: true };
+  }
+  return MIDI_INSTRUMENTS[instrument] ?? {};
 }
 
 function isPercussionTrack(track) {
-  return track.percussion ?? midiInstrument(track).drumPitch !== undefined;
+  const instrument = midiInstrument(track);
+  return instrument.percussion === true || (track.percussion ?? instrument.drumPitch !== undefined);
 }
 
 function usePortamento(track) {

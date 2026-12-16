@@ -8,6 +8,14 @@ export const trackMeta = {
   clap: { name: 'Clap Trap', color: '#df8fa6', tint: '#f9e1e8', ink: '#7d3e54', icon: 'hand', drum: true },
   snare: { name: 'Snare Trap', color: '#86a7e0', tint: '#e0ebff', ink: '#3b568b', icon: 'circle-dot', drum: true },
   kick: { name: 'Kick', color: '#6ebabb', tint: '#d9f1ed', ink: '#246669', icon: 'drum', drum: true },
+  'drum-sample': { name: 'Percussion importée', color: '#d9b656', tint: '#fbefc7', ink: '#70550d', icon: 'audio-lines', drum: true, drumPitch: 39 },
+}
+
+export const MIN_DRUM_PITCH = 35
+export const MAX_DRUM_PITCH = 81
+
+export function isDrumPitch(pitch) {
+  return Number.isInteger(pitch) && pitch >= MIN_DRUM_PITCH && pitch <= MAX_DRUM_PITCH
 }
 
 let nextId = 0
@@ -17,9 +25,11 @@ function newId() {
 }
 
 export function makeTrack(instrument) {
+  const { name, drumPitch } = trackMeta[instrument]
   return {
-    id: newId(), instrument, name: trackMeta[instrument].name, clips: [],
+    id: newId(), instrument, name, clips: [],
     muted: false, solo: false, glide: false, autoGlide: false, glideTime: 0.12, transpose: 0, volume: 1,
+    ...(drumPitch === undefined ? {} : { drumPitch }),
   }
 }
 
