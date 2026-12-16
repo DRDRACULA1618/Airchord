@@ -34,7 +34,7 @@ puis exécutez `npm run build`.
 
 Avis fourni avec @breezystack/lamejs
 -------------------------------------------------------------------------------
-Can I use LAME in my commercial program?  
+Can I use LAME in my commercial program?
 
 Yes, you can, under the restrictions of the LGPL.  The easiest
 way to do this is to:
