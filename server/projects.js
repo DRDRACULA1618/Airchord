@@ -69,6 +69,10 @@ function validClip(clip) {
     (clip.expression == null || validExpression(clip.expression)) &&
     (clip.recordedBpm == null || inRange(clip.recordedBpm, 1, 400)) &&
     (clip.tempoMap == null || validTempoMap(clip.tempoMap)) &&
+    (clip.audioOffset == null || inRange(clip.audioOffset, -1, 2)) &&
+    (clip.audioBaseOffset == null || inRange(clip.audioBaseOffset, 0, 2)) &&
+    (clip.notesOffset == null || inRange(clip.notesOffset, -1, 2)) &&
+    (clip.correctionMs == null || inRange(clip.correctionMs, -250, 500)) &&
     (clip.waveform == null || (Array.isArray(clip.waveform) &&
       clip.waveform.length <= 4096 && clip.waveform.every((value) => inRange(value, 0, 1)))) &&
     Array.isArray(clip.notes) &&

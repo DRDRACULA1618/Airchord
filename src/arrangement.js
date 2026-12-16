@@ -1,6 +1,7 @@
 import { trackMeta } from './demo.js';
 import { applyTimingExpression } from './expression.js';
 import { tuneNote } from './perfect-tune.js';
+import { makeTempoTimeline, rebaseRecordingNote } from './tempo-map.js';
 
 export const QUANTIZE_DIVISIONS = Object.freeze([4, 8, 16, 32]);
 
@@ -74,13 +75,15 @@ function addLegato(entries, step) {
 export function arrangeClip(clip, track, { bpm = 96 } = {}) {
   const step = QUANTIZE_DIVISIONS.includes(clip.quantize) ? 4 / clip.quantize : undefined;
   const autoGlide = track.autoGlide && !trackMeta[track.instrument]?.drum && !track.percussion;
-  const entries = clip.notes.map((source) => {
-    let note = step ? quantizedNote(source, clip, step) : { ...source };
-    if (source.bends) note.bends = source.bends.map((bend) => ({ ...bend }));
+  const timeline = makeTempoTimeline(clip.tempoMap, clip.recordedBpm || bpm);
+  const entries = clip.notes.flatMap((source) => {
+    const shifted = rebaseRecordingNote(source, timeline, clip.notesOffset ?? 0, clip.audioOffset ?? 0);
+    if (!shifted) return [];
+    let note = step ? quantizedNote(shifted, clip, step) : shifted;
     if (track.perfectTune && !trackMeta[track.instrument]?.drum && !track.percussion) {
       note = tuneNote(note);
     }
-    return { source, note };
+    return [{ source, note }];
   });
 
   entries.sort((first, second) => first.note.start - second.note.start);

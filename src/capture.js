@@ -158,9 +158,13 @@ export function createVoiceCapture({ audioContext } = {}) {
         }, { once: true });
       });
 
+      const startedAt = context?.currentTime;
+      let inputLatency = 0;
+      try { inputLatency = stream.getAudioTracks()[0]?.getSettings?.().latency ?? 0; } catch { /* Optional browser estimate. */ }
       recorder.start(250);
       active = recording;
       connectWaveform(recording, context);
+      return { startedAt, inputLatency };
     } catch (error) {
       if (recording) release(recording);
       else stopTracks(stream);

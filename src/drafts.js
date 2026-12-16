@@ -86,13 +86,13 @@ export function appendDraftChunk(id, blob) {
   });
 }
 
-export function updateDraftTempo(id, tempoMap) {
+export function updateDraftTempo(id, tempoMap, timing = {}) {
   const saved = tempoMap.map(({ time, bpm }) => ({ time, bpm }));
   return withDrafts('readwrite', (drafts) => {
     const request = drafts.get(id);
     request.onsuccess = () => {
       if (!request.result) return;
-      drafts.put({ ...request.result, tempoMap: saved });
+      drafts.put({ ...request.result, tempoMap: saved, ...timing });
     };
   });
 }

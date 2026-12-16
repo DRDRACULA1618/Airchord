@@ -128,6 +128,10 @@ button, input { -webkit-tap-highlight-color: transparent; }
 .history-controls, .tune-control { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 .history-controls .icon-button { width: 31px; height: 31px; border-color: var(--border); }
 .history-controls .icon-button:disabled { opacity: .4; cursor: default; }
+.timeline-edit-controls { display: inline-flex; align-items: center; gap: 5px; }
+.timeline-edit-controls .icon-button { width: 31px; height: 31px; border-color: var(--border); }
+.timeline-edit-controls .icon-button[aria-pressed="true"] { color: #7f2915; background: #ffdfd0; border-color: #edb7a3; }
+.timeline-selection-count { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .count-in-control { display: inline-flex; align-items: center; gap: 5px; color: #5d574c; font-size: 11px; font-weight: 700; }
 .count-in-control select { height: 31px; max-width: 86px; border: 1px solid var(--border); border-radius: 7px; padding: 0 4px; background: var(--panel); font: inherit; }
 .tune-control { margin-left: auto; }
@@ -191,6 +195,8 @@ button, input { -webkit-tap-highlight-color: transparent; }
   background: var(--track-tint);
 }
 .clip:hover { filter: saturate(1.18); }
+.timeline.is-move-mode .clip { cursor: grab; touch-action: none; }
+.timeline.is-move-mode .clip:active { cursor: grabbing; }
 .clip.is-clip-selected { outline: 2px solid var(--track-ink); outline-offset: -2px; }
 .clip-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; font-weight: 780; line-height: 13px; }
 .clip-notes, .clip-wave { position: absolute; inset: 16px 5px 4px; pointer-events: none; }
@@ -257,6 +263,11 @@ kbd { font-size: 10px; font-weight: 600; background: #f0ede4; border: 1px solid 
 .project-form label { font-size: 12px; font-weight: 700; }
 .project-form > div { display: flex; gap: 6px; }
 .project-form input { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: #fcfaf4; padding: 8px; }
+.timing-options { display: grid; gap: 14px; }
+.timing-options label { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; font-size: 13px; font-weight: 700; }
+.timing-options input { width: 76px; border: 1px solid var(--border); border-radius: 8px; padding: 8px; font: inherit; background: #fcfaf4; }
+.timing-options small { flex-basis: 100%; color: var(--muted); font-size: 12px; font-weight: 400; }
+.timing-options p { margin: 0; color: var(--muted); font-size: 12px; }
 .primary { background: var(--coral); border-color: var(--coral); }
 
 @media (max-width: 920px) {

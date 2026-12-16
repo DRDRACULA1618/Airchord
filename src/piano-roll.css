@@ -333,6 +333,7 @@
   touch-action: none;
 }
 .piano-roll-note[aria-selected="true"] .piano-roll-resize { border-color: #fff8ea55; background: #7e24182b; }
+.has-multiple-selection .piano-roll-note[aria-selected="true"] .piano-roll-resize { cursor: grab; }
 .is-split .piano-roll-resize { cursor: crosshair; }
 .is-readonly .piano-roll-resize { display: none; }
 .piano-roll-readout {
@@ -355,6 +356,9 @@
   .piano-roll-toolbar .button { min-height: 40px; padding-inline: 7px; }
   .piano-roll-toolbar select { min-height: 40px; }
   .piano-roll-tools { gap: 2px; }
+  .piano-roll-tools :is([data-roll-multiple], [data-roll-select-all]) span { font-size: 0; }
+  .piano-roll-tools [data-roll-multiple] span::after { content: 'Multi'; font-size: 11px; }
+  .piano-roll-tools [data-roll-select-all] span::after { content: 'Tout'; font-size: 11px; }
   .piano-roll-actions {
     display: grid;
     grid-template-columns: max-content minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, .9fr) minmax(0, .9fr);
@@ -387,6 +391,7 @@
   .piano-roll-toolbar { gap: 5px; margin-bottom: 7px; }
   .piano-roll-toolbar .button, .piano-roll-toolbar select { min-height: 37px; }
   .piano-roll-toolbar .piano-roll-tools .button { padding-inline: 5px; font-size: 11px; }
+  .piano-roll-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .piano-roll-actions .button { padding-inline: 1px; font-size: 10px; }
   .piano-roll-transport .button, .piano-roll-transport .icon-button { min-height: 32px; }
   .piano-roll-transport .icon-button { width: 32px; height: 32px; }

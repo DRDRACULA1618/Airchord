@@ -83,7 +83,8 @@ export function initPianoRoll({
   <div class="piano-roll-toolbar">
     <div class="piano-roll-tools" role="group" aria-label="Outil du piano roll">
       ${tools.map(([key, name]) => `<button type="button" class="button" data-roll-tool="${key}" aria-pressed="false">${name}</button>`).join('')}
-      <button type="button" class="button" data-roll-multiple aria-pressed="false" title="Sélection additive (Maj)">Multi-sélection</button>
+      <button type="button" class="button" data-roll-multiple aria-label="Sélection multiple" aria-pressed="false" title="Sélection additive (Maj)"><span>Multi-sélection</span></button>
+      <button type="button" class="button" data-roll-select-all aria-label="Sélectionner toutes les notes" title="Sélectionner toutes les notes (Ctrl ou Cmd + A)"><span>Tout sélectionner</span></button>
     </div>
     <div class="piano-roll-actions" role="group" aria-label="Actions sur les notes">
       <label>Grille <select data-roll-division aria-label="Grille du piano roll">${QUANTIZE_DIVISIONS.map((division) => `<option value="${division}">1/${division}</option>`).join('')}</select></label>
@@ -167,6 +168,7 @@ export function initPianoRoll({
   const pitchBands = select('.piano-roll-pitch-bands');
   const toolButtons = [...dialog.querySelectorAll('[data-roll-tool]')];
   const multiple = select('[data-roll-multiple]');
+  const selectAllControl = select('[data-roll-select-all]');
   const division = select('[data-roll-division]');
   const align = select('[data-roll-align]');
   const remove = select('[data-roll-delete]');
@@ -255,10 +257,12 @@ export function initPianoRoll({
 
   function updateStatus(text) {
     const count = state.selected.size;
+    canvas.classList.toggle('has-multiple-selection', count > 1);
     const instruction = state.readOnly ? 'Lecture seule.' : tools.find(([key]) => key === state.tool)[2];
     readout.textContent = text || (count ? `${count} note${count === 1 ? '' : 's'} sélectionnée${count === 1 ? '' : 's'}. ${instruction}` : instruction);
     align.disabled = state.readOnly || count < 2;
     remove.disabled = state.readOnly || count === 0;
+    selectAllControl.disabled = state.readOnly || !state.entries.length;
     const history = getHistory?.();
     undoButton.disabled = state.readOnly || !(history ? history.undo : state.history.length);
     redoButton.disabled = state.readOnly || !(history ? history.redo : state.redo.length);
@@ -548,6 +552,15 @@ export function initPianoRoll({
     updateStatus();
   }
 
+  function selectAllNotes() {
+    if (state.readOnly || gesture || !state.entries.length) return;
+    state.selected = new Set(state.entries.map(({ id }) => id));
+    state.multiple = false;
+    state.tool = 'select';
+    updateTool();
+    showSelection();
+  }
+
   function alignNotes() {
     if (align.disabled) return;
     const previous = snapshot();
@@ -636,7 +649,7 @@ export function initPianoRoll({
     let kind;
     let note = entry;
     if (entry) {
-      const resize = event.target.closest('.piano-roll-resize');
+      const resize = event.target.closest('.piano-roll-resize') && !(state.selected.size > 1 && state.selected.has(entry.id));
       if (resize) {
         if (!state.selected.has(entry.id)) state.selected = new Set([entry.id]);
       } else {
@@ -757,6 +770,7 @@ export function initPianoRoll({
     state.multiple = !state.multiple;
     updateTool();
   });
+  selectAllControl.addEventListener('click', selectAllNotes);
   division.addEventListener('change', () => {
     state.grid = Number(division.value);
     updateRuler();
@@ -860,6 +874,13 @@ export function initPianoRoll({
   dialog.addEventListener('keydown', (event) => {
     if (!state || state.readOnly || gesture) return;
     const { key } = event;
+    if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === 'a' &&
+        !event.target.closest('input, textarea, select, [contenteditable]')) {
+      event.preventDefault();
+      event.stopPropagation();
+      selectAllNotes();
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && ['z', 'y'].includes(key.toLowerCase())) {
       event.preventDefault();
       event.stopPropagation();
