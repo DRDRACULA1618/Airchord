@@ -1,4 +1,4 @@
-const build = {"revision":"3d79dee6e03d94b7b9f7","files":["assets/index-CVMGNV3F.js","assets/index-UFgFEE1O.css","favicon.svg","icons/apple-touch-icon.png","icons/icon-192.png","icons/icon-512.png","icons/icon-maskable-512.png","index.html","manifest.webmanifest"]};
+const build = {"revision":"eb304f2a59d67d6012dc","files":["assets/browser-DldopYR4.js","assets/index-48Z1ZsmY.js","assets/index-Bhv7GoAC.css","assets/lamejs-BXjdIOCo.js","favicon.svg","icons/apple-touch-icon.png","icons/icon-192.png","icons/icon-512.png","icons/icon-maskable-512.png","index.html","manifest.webmanifest","third-party.txt"]};
 const scope = self.registration.scope;
 const cachePrefix = `airchord:${scope}:`;
 const cacheName = `${cachePrefix}${build.revision}`;
