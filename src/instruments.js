@@ -172,7 +172,7 @@ function makeLegatoPhrase(notes, glideTime) {
     previousPitch = note.pitch + curve.at(-1).cents / 100
     velocities.push({ time: start, velocity: note.velocity })
   }
-  return { pitch: first.pitch, start: first.start, duration, bends, velocities }
+  return { pitch: first.pitch, start: first.start, duration, bends, velocities, sourceId: first.sourceId }
 }
 
 function joinLegatoNotes(notes, glideTime) {
@@ -352,7 +352,7 @@ function createVoice(context, master, noiseBuffer, instrument, note, timing) {
   const attackAt = when + Math.min(length * 0.45, profile.attack)
   const releaseAt = when + length
   const sustainAt = Math.min(attackAt + profile.decay, releaseAt)
-  const end = releaseAt + profile.release
+  let end = releaseAt + profile.release
   envelope.gain.setValueAtTime(floor, when)
   envelope.gain.exponentialRampToValueAtTime(1, attackAt)
   envelope.gain.exponentialRampToValueAtTime(profile.sustain, sustainAt)
@@ -367,6 +367,39 @@ function createVoice(context, master, noiseBuffer, instrument, note, timing) {
   let remaining = sources.length
   const voice = {
     onEnded: null,
+    retime(updated, { when, duration, elapsed, glideFrom, glideTime, volume }) {
+      if (stopped || remaining === 0 || profile.percussion) return
+      const length = Math.min(duration, (profile.maximum ?? Infinity) - elapsed)
+      if (length <= 0) return
+      const updatedCurve = bendCurve(updated, glideFrom, glideTime, elapsed, length, updated.velocities ? Infinity : 48)
+      for (const [index, tone] of (profile.tones ?? []).entries()) {
+        const parameter = sources[index].detune
+        if (parameter.cancelAndHoldAtTime) parameter.cancelAndHoldAtTime(when)
+        else parameter.cancelScheduledValues(when)
+        applyDetune(parameter, updatedCurve, when, tone.detune)
+      }
+      if (updated.velocities) {
+        if (output.gain.cancelAndHoldAtTime) output.gain.cancelAndHoldAtTime(when)
+        else output.gain.cancelScheduledValues(when)
+        applyVelocity(output.gain, updated, profile.level * volume, when, elapsed, length)
+      }
+      voice.finishAt(when + length)
+    },
+    finishAt(time) {
+      if (stopped || remaining === 0 || profile.percussion) return
+      const now = context.currentTime
+      const release = Math.max(now + 0.001, time)
+      if (envelope.gain.cancelAndHoldAtTime) envelope.gain.cancelAndHoldAtTime(now)
+      else {
+        envelope.gain.cancelScheduledValues(now)
+        envelope.gain.setValueAtTime(profile.sustain, now)
+      }
+      envelope.gain.setTargetAtTime(profile.sustain, now, 0.01)
+      envelope.gain.setValueAtTime(profile.sustain, release)
+      end = release + profile.release
+      envelope.gain.exponentialRampToValueAtTime(floor, end)
+      for (const source of sources) source.stop(end)
+    },
     stop() {
       if (stopped || remaining === 0) return
       stopped = true
@@ -434,7 +467,7 @@ function trackEvents(tracks, { offset = 0, duration } = {}) {
         pitch: profiles[instrument]?.defaultPitch ?? 36,
         start: source.start,
         duration: sampleBuffer ? bufferLength : profiles[instrument].preview,
-        velocity: source.velocity,
+        velocity: source.velocity, sourceId: source.sourceId,
       } : source
       const legato = previous && note.start - previous.start > 0.015
         && note.start - noteEnd(previous) < 0.22
@@ -456,8 +489,13 @@ export async function renderInstrumentMix(tracks, { duration, recordings = [], s
 
   const { events, timelineEnd, end } = trackEvents(tracks, { duration })
   const audioClips = recordings.filter((clip) => clip.buffer?.duration > 0 && Number.isFinite(clip.start) && clip.start >= 0)
-    .map((clip) => ({ ...clip, rate: Number.isFinite(clip.rate) && clip.rate > 0 ? clip.rate : 1 }))
-  const recordingEnd = audioClips.reduce((latest, clip) => Math.max(latest, clip.start + clip.buffer.duration / clip.rate), 0)
+    .map((clip) => {
+      const rate = Number.isFinite(clip.rate) && clip.rate > 0 ? clip.rate : 1
+      const sourceOffset = clamp(clip.sourceOffset ?? 0, 0, clip.buffer.duration)
+      const sourceDuration = clamp(clip.sourceDuration ?? clip.buffer.duration, 0, clip.buffer.duration - sourceOffset)
+      return { ...clip, rate, sourceOffset, sourceDuration }
+    }).filter((clip) => clip.sourceDuration > 0)
+  const recordingEnd = audioClips.reduce((latest, clip) => Math.max(latest, clip.start + clip.sourceDuration / clip.rate), 0)
   const length = Math.max(end, Math.min(recordingEnd, timelineEnd))
   const context = new OfflineAudioContext(2, Math.ceil((length + 0.6) * sampleRate), sampleRate)
   const master = createMaster(context)
@@ -469,7 +507,7 @@ export async function renderInstrumentMix(tracks, { duration, recordings = [], s
     })
   }
 
-  for (const { buffer, start, rate, volume = 1 } of audioClips) {
+  for (const { buffer, start, rate, sourceOffset, sourceDuration, volume = 1 } of audioClips) {
     if (start >= timelineEnd || volume <= 0) continue
     const source = context.createBufferSource()
     const gain = context.createGain()
@@ -477,8 +515,7 @@ export async function renderInstrumentMix(tracks, { duration, recordings = [], s
     source.playbackRate.value = rate
     gain.gain.value = clamp(volume, 0, 1)
     source.connect(gain).connect(master)
-    source.start(start)
-    if (start + buffer.duration / rate > timelineEnd) source.stop(timelineEnd)
+    source.start(start, sourceOffset, Math.min(sourceDuration, (timelineEnd - start) * rate))
   }
 
   return context.startRendering()
@@ -490,6 +527,7 @@ export function createInstrumentEngine() {
   let noise
   let playback
   let metronome
+  let metronomeState
   let playRequest = 0
   let stopRequest = 0
   let metronomeRequest = 0
@@ -535,6 +573,8 @@ export function createInstrumentEngine() {
   function schedule(instrument, note, timing, voices = activeVoices) {
     const voice = createVoice(context, master, () => (noise ??= createNoise(context)), instrument, note, timing)
     if (!voice) return
+    voice.when = timing.when
+    voice.sourceId = note.sourceId
     activeVoices.add(voice)
     voices.add(voice)
     voice.onEnded = () => {
@@ -543,11 +583,18 @@ export function createInstrumentEngine() {
     }
   }
 
-  function stopPlayback() {
-    if (!playback) return
+  function stopPlayback(preserveVoices = false) {
+    if (!playback) return new Set()
     clearInterval(playback.timer)
-    for (const voice of playback.voices) voice.stop()
+    const voices = playback.voices
+    const now = context.currentTime
+    for (const voice of voices) {
+      if (preserveVoices && voice.when <= now) continue
+      voice.stop()
+      voices.delete(voice)
+    }
     playback = undefined
+    return voices
   }
 
   function stop() {
@@ -559,7 +606,7 @@ export function createInstrumentEngine() {
     lastPreview.clear()
   }
 
-  function scheduleClick(when, accented) {
+  function scheduleClick(when, accented, beatIndex) {
     // A short filtered noise burst and a low resonant body evoke a rimshot.
     const end = when + 0.065
     const noiseSource = context.createBufferSource()
@@ -596,6 +643,8 @@ export function createInstrumentEngine() {
       noiseSource.stop(stopAt)
       body.stop(stopAt)
     }
+    stopClick.when = when
+    stopClick.beatIndex = beatIndex
     clickVoices.add(stopClick)
     for (const source of [noiseSource, body]) {
       source.onended = () => {
@@ -617,6 +666,7 @@ export function createInstrumentEngine() {
     metronomeRequest += 1
     clearInterval(metronome)
     metronome = undefined
+    metronomeState = undefined
     for (const stopClick of clickVoices) stopClick()
     clickVoices.clear()
   }
@@ -628,42 +678,70 @@ export function createInstrumentEngine() {
     const audio = await resume()
     if (request !== metronomeRequest) return
 
-    const start = Number.isFinite(startTime) ? startTime : audio.currentTime + 0.035
-    const from = Number.isFinite(offset) ? Math.max(0, offset) : 0
-    const end = Number.isFinite(duration) ? start + Math.max(0, duration) : Infinity
-    const origin = start - from
     const step = 60 / bpm
-    const bar = Number.isFinite(beatsPerBar) ? Math.max(1, Math.round(beatsPerBar)) : 4
-    const period = Number.isFinite(loopLength) && loopLength >= 128 / audio.sampleRate ? loopLength : 0
-    const beatsInLoop = period ? Math.max(1, Math.ceil(period / step - 1e-8)) : 0
-    const nextBeat = (position) => Math.ceil(position / step - 1e-8)
-    let next = 0
+    const start = Number.isFinite(startTime) ? startTime : audio.currentTime + 0.035
+    const from = Number.isFinite(offset) ? Math.max(0, offset / step) : 0
+    const period = Number.isFinite(loopLength) && loopLength >= 128 / audio.sampleRate ? loopLength / step : 0
+    const state = {
+      bpm, start, from, period,
+      end: Number.isFinite(duration) ? from + Math.max(0, duration) / step : Infinity,
+      bar: Number.isFinite(beatsPerBar) ? Math.max(1, Math.round(beatsPerBar)) : 4,
+      next: 0,
+    }
+    state.beatsInLoop = period ? Math.max(1, Math.ceil(period - 1e-8)) : 0
+    metronomeState = state
 
     function scheduleAhead() {
       if (request !== metronomeRequest) return
       const now = audio.currentTime
+      const step = 60 / state.bpm
+      const end = state.start + (state.end - state.from) * step
       if (now >= end) {
         clearInterval(metronome)
         metronome = undefined
+        metronomeState = undefined
         return
       }
       const horizon = Math.min(now + 0.14, end)
-      const position = Math.max(from, now - origin - 0.012)
-      const cycle = period ? Math.floor(position / period) : 0
-      const beat = nextBeat(position - cycle * period)
-      next = Math.max(next, cycle * beatsInLoop + beat)
+      const position = Math.max(state.from, state.from + (now - state.start - 0.012) / step)
+      const cycle = state.period ? Math.floor(position / state.period) : 0
+      const beat = Math.ceil(position - cycle * state.period - 1e-8)
+      state.next = Math.max(state.next, cycle * state.beatsInLoop + beat)
       while (true) {
-        const cycleNumber = beatsInLoop ? Math.floor(next / beatsInLoop) : 0
-        const beatNumber = beatsInLoop ? next % beatsInLoop : next
-        const when = origin + cycleNumber * period + beatNumber * step
+        const cycleNumber = state.beatsInLoop ? Math.floor(state.next / state.beatsInLoop) : 0
+        const beatNumber = state.beatsInLoop ? state.next % state.beatsInLoop : state.next
+        const when = state.start + (cycleNumber * state.period + beatNumber - state.from) * step
         if (when >= horizon) break
-        scheduleClick(Math.max(now, when), beatNumber % bar === 0)
-        next += 1
+        scheduleClick(Math.max(now, when), beatNumber % state.bar === 0, state.next)
+        state.next += 1
       }
     }
 
+    state.scheduleAhead = scheduleAhead
     metronome = setInterval(scheduleAhead, 25)
     scheduleAhead()
+  }
+
+  function setMetronomeTempo(bpm) {
+    const state = metronomeState
+    if (!state || !Number.isFinite(bpm) || bpm < 1 || bpm > 400) return false
+    const now = context.currentTime
+    if (now >= state.start) {
+      state.from += (now - state.start) * state.bpm / 60
+      state.start = now
+    }
+    state.bpm = bpm
+    state.next = 0
+    for (const stopClick of clickVoices) {
+      if (stopClick.when > now + 0.008) {
+        stopClick()
+        clickVoices.delete(stopClick)
+      } else {
+        state.next = Math.max(state.next, stopClick.beatIndex + 1)
+      }
+    }
+    state.scheduleAhead()
+    return true
   }
 
   async function preview(instrument, pitch, { duration, velocity = 100, trackId = instrument, glide = false, glideTime = 0.115, volume = 0.85 } = {}) {
@@ -696,11 +774,11 @@ export function createInstrumentEngine() {
     })
   }
 
-  async function play(tracks, { offset = 0, duration, loop = false, onCycle, onEnded } = {}) {
+  async function play(tracks, { offset = 0, duration, loop = false, onCycle, onEnded, preserveVoices = false } = {}) {
     const request = ++playRequest
-    stopPlayback()
     const audio = await resume()
     if (request !== playRequest) return null
+    const voices = stopPlayback(preserveVoices)
 
     const from = Math.max(0, offset)
     const initialPlan = trackEvents(tracks, { offset: from, duration })
@@ -711,7 +789,7 @@ export function createInstrumentEngine() {
     const timing = { startTime, duration: length, offset: from }
     if (loopLength) timing.loopLength = loopLength
     const loopEvents = loopLength && from > 0 ? trackEvents(tracks, { duration: loopLength }).events : initialPlan.events
-    const session = { voices: new Set(), timer: null }
+    const session = { voices, timer: null }
     playback = session
     let cycle = { ...timing, number: 0, events: initialPlan.events, index: 0, announced: false }
 
@@ -753,6 +831,17 @@ export function createInstrumentEngine() {
           const start = Math.max(note.start, offset, position)
           const playDuration = eventEnd - start
           if (playDuration <= 0) continue
+          if (preserveVoices && cycle.number === 0 && note.sourceId && note.start < offset) {
+            const sounding = [...session.voices].find((voice) =>
+              voice.sourceId === note.sourceId && voice.when <= now)
+            if (sounding) {
+              sounding.retime?.(note, {
+                when: startTime + start - offset, duration: playDuration,
+                elapsed: start - note.start, glideFrom, glideTime, volume,
+              })
+              continue
+            }
+          }
           schedule(instrument, note, {
             when: startTime + start - offset, duration: playDuration,
             elapsed: start - note.start, sampleBuffer, glideFrom, glideTime, volume,
@@ -768,5 +857,5 @@ export function createInstrumentEngine() {
     return request === playRequest ? timing : null
   }
 
-  return { getContext, resume, setRecordingMode, preview, previewSample, startMetronome, stopMetronome, play, stop }
+  return { getContext, resume, setRecordingMode, preview, previewSample, startMetronome, stopMetronome, setMetronomeTempo, play, stop }
 }

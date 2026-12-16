@@ -124,7 +124,13 @@ function analyzeFrames(samples, sampleRate, duration) {
     frames.push({ start, time: center / sampleRate, rms, pitch: null });
   }
 
-  const silenceThreshold = Math.max(0.0025, peakRms * 0.045);
+  // Estimate the background from the quieter parts of the take. Only use it
+  // when there is a clear level difference, so a consistently soft voice is
+  // still accepted.
+  const levels = frames.map((frame) => frame.rms).sort((first, second) => first - second);
+  const background = levels[Math.floor(levels.length * 0.2)] ?? 0;
+  const adaptive = background < peakRms * 0.22 ? Math.min(background * 1.8, peakRms * 0.24) : 0;
+  const silenceThreshold = Math.max(0.0025, peakRms * 0.045, adaptive);
 
   for (const frame of frames) {
     if (frame.rms < silenceThreshold) continue;
@@ -157,6 +163,31 @@ function smoothFrames(frames) {
     const highest = Math.max(before, frame.pitch, after);
     return { ...frame, pitch: before + frame.pitch + after - lowest - highest };
   });
+}
+
+function repairShortOctaveErrors(frames) {
+  const corrected = frames.map((frame) => ({ ...frame }));
+  let index = 1;
+  while (index < frames.length - 1) {
+    const previous = frames[index - 1].pitch;
+    const pitch = frames[index].pitch;
+    if (previous == null || pitch == null || Math.abs(Math.abs(pitch - previous) - 12) > 1.1) {
+      index += 1;
+      continue;
+    }
+    let end = index + 1;
+    while (end < frames.length && end - index <= 7 &&
+      frames[end].pitch != null && Math.abs(frames[end].pitch - pitch) < 2) end += 1;
+    const after = frames[end]?.pitch;
+    if (end - index <= 7 && after != null && Math.abs(after - previous) < 1.1) {
+      const correction = pitch > previous ? -12 : 12;
+      for (let frame = index; frame < end; frame += 1) corrected[frame].pitch += correction;
+      index = end;
+    } else {
+      index += 1;
+    }
+  }
+  return corrected;
 }
 
 function stablePitch(frames, index, end) {
@@ -227,7 +258,7 @@ export function transcribeVoice(audioBuffer) {
   const { samples, sampleRate } = downsampleAudio(audioBuffer);
   const duration = audioBuffer.length / audioBuffer.sampleRate;
   const { frames, peakRms } = analyzeFrames(samples, sampleRate, duration);
-  const smoothed = smoothFrames(frames);
+  const smoothed = repairShortOctaveErrors(smoothFrames(frames));
   const notes = [];
   let start = null;
 

@@ -18,7 +18,7 @@ function applyColor(node, track) {
   }
 }
 
-export function initDrumSequencer({ onToggle, onPreview, onPlay, onStop, onClose, onNavigate } = {}) {
+export function initDrumSequencer({ onToggle, onPreview, onPlay, onStop, onClose, onNavigate, onHistory, getHistory } = {}) {
   const dialog = document.createElement('dialog');
   dialog.className = 'studio-dialog drum-sequencer-dialog';
   dialog.setAttribute('aria-labelledby', 'drum-sequencer-title');
@@ -31,6 +31,8 @@ export function initDrumSequencer({ onToggle, onPreview, onPlay, onStop, onClose
       <label>Grille <select data-drum-division>${divisions.map((number) => `<option value="${number}">1/${number}</option>`).join('')}</select></label>
       <label>Mesures <select data-drum-bars></select></label>
       <button type="button" class="button" data-drum-accent aria-pressed="false" title="Modifier la force des frappes (Maj + clic)">${icon('zap')} Accent</button>
+      <button type="button" class="icon-button" data-drum-undo aria-label="Annuler" title="Annuler">${icon('undo')}</button>
+      <button type="button" class="icon-button" data-drum-redo aria-label="Rétablir" title="Rétablir">${icon('redo')}</button>
     </div>
     <div class="drum-sequencer-transport">
       <div class="drum-sequencer-navigation" role="group" aria-label="Déplacer la fenêtre du séquenceur">
@@ -55,6 +57,8 @@ export function initDrumSequencer({ onToggle, onPreview, onPlay, onStop, onClose
   const divisionControl = select('[data-drum-division]');
   const barsControl = select('[data-drum-bars]');
   const accentControl = select('[data-drum-accent]');
+  const undoControl = select('[data-drum-undo]');
+  const redoControl = select('[data-drum-redo]');
   const playControl = select('[data-drum-play]');
   const previousControl = select('[data-drum-prev]');
   const nextControl = select('[data-drum-next]');
@@ -208,6 +212,13 @@ export function initDrumSequencer({ onToggle, onPreview, onPlay, onStop, onClose
       ['id', 'name', 'color', 'tint', 'ink'].every((key) => track[key] === state.tracks[index][key]));
     if (canPatch) state.tracks.forEach(paintTrack);
     else buildPattern();
+    syncHistory();
+  }
+
+  function syncHistory() {
+    const history = getHistory?.() ?? {};
+    undoControl.disabled = state.readOnly || !history.undo;
+    redoControl.disabled = state.readOnly || !history.redo;
   }
 
   function toggleStep(button, forceAccent = false) {
@@ -321,6 +332,15 @@ export function initDrumSequencer({ onToggle, onPreview, onPlay, onStop, onClose
     syncAccent();
     announce();
   });
+  for (const [control, direction] of [[undoControl, 'undo'], [redoControl, 'redo']]) {
+    control.hidden = !onHistory;
+    control.addEventListener('click', () => {
+      if (control.disabled) return;
+      stopPreview();
+      onHistory(direction);
+      syncHistory();
+    });
+  }
   playControl.addEventListener('click', togglePreview);
   previousControl.addEventListener('click', () => navigate(-1));
   nextControl.addEventListener('click', () => navigate(1));
@@ -379,6 +399,7 @@ export function initDrumSequencer({ onToggle, onPreview, onPlay, onStop, onClose
     showPosition();
     dialog.classList.toggle('is-readonly', readOnly);
     buildPattern();
+    syncHistory();
     announce();
     scroller.scrollLeft = 0;
     scroller.scrollTop = 0;

@@ -2,6 +2,7 @@ import './style.css';
 import { icon } from './icons.js';
 import { animateBrandIntro } from './brand-intro.js';
 import { arrangeClip, QUANTIZE_DIVISIONS } from './arrangement.js';
+import { beatsAtTime, makeTempoTimeline, recordingSections } from './tempo-map.js';
 import { makeDemoProject, makeProject, makeTrack, trackMeta } from './demo.js';
 import { createInstrumentEngine, renderInstrumentMix } from './instruments.js';
 import { initExportDialog } from './export-dialog.js';
@@ -11,10 +12,10 @@ import { initDrumSequencer } from './drum-sequencer.js';
 import { encodeMp3, exportStem, makeZip, shareZip } from './export-files.js';
 import { createMidiFile, transcribeRhythm, transcribeVoice } from './transcription.js';
 import { createVoiceCapture, decodeAudio } from './capture.js';
-import { loadSession, saveSession, saveRecording, loadRecording, deleteRecording } from './session.js';
+import { loadSession, saveSession, saveRecording, loadRecording } from './session.js';
 import { initAccounts } from './accounts.js';
 import { createCloudSync, readRemoteAudio, request } from './cloud.js';
-import { appendDraftChunk, deleteDraft, getDrafts, startDraft, tryLockDraft } from './drafts.js';
+import { appendDraftChunk, deleteDraft, getDrafts, startDraft, tryLockDraft, updateDraftTempo } from './drafts.js';
 
 const $ = (id) => document.getElementById(id);
 const newId = () => globalThis.crypto?.randomUUID?.() ?? `airchord-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -39,19 +40,26 @@ let pendingCloudProjects;
 let editingClip;
 let drumPattern;
 let accountChange = 0;
+const projectHistories = new Map();
+let historyGroup;
 let project = session.projects.find(({ id }) => id === session.activeId) ?? session.projects[0];
 let selectedId = project.tracks[0]?.id;
 let selectedClipId;
 let cursor = 0;
 let playback;
+let retimeTimer;
+let draftTempoTimer;
 let startingPlayback = false;
 let clickMode;
 // The current transport defaults to a four-beat loop with an audible count.
+const savedCountIn = loadPreference('count-in');
+let countInBeats = [0, 4, 8].includes(savedCountIn) ? savedCountIn : 4;
 const savedTransport = loadPreference('transport.v2');
 let metronomeEnabled = savedTransport?.metronome !== false;
 let loopEnabled = savedTransport?.loop !== false;
 let playbackRequest = 0;
 let recording;
+let countIn;
 let busy = false;
 let frame;
 let noticeTimer;
@@ -59,6 +67,7 @@ const engine = createInstrumentEngine();
 let capture;
 const liveRecordings = new Map();
 const decodedKit = new Map();
+const decodedVoice = new Map();
 const voiceSources = new Set();
 
 document.querySelectorAll('[data-icon]').forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
@@ -104,9 +113,69 @@ function setSaveStatus(status) {
   $('save-status').replaceChildren(dot, document.createTextNode(labels[status] ?? labels.local));
 }
 
-function persist(changed = project) {
+function historyFor(idea) {
+  const key = `${scope()}:${idea.id}`;
+  if (!projectHistories.has(key)) {
+    projectHistories.set(key, { past: [], future: [], snapshot: JSON.stringify(idea) });
+  }
+  return projectHistories.get(key);
+}
+
+function updateHistoryControls() {
+  const history = historyFor(project);
+  const locked = Boolean(recording || countIn || busy || adminView);
+  $('undo-project').disabled = locked || !history.past.length;
+  $('redo-project').disabled = locked || !history.future.length;
+}
+
+function recordProjectHistory(idea, mode = 'edit') {
+  const history = historyFor(idea);
+  const next = JSON.stringify(idea);
+  if (history.snapshot === next) return;
+  if (mode === 'undo' && history.past.at(-1) === next) {
+    history.future.push(history.snapshot);
+    history.past.pop();
+  } else if (mode === 'redo' && history.future.at(-1) === next) {
+    history.past.push(history.snapshot);
+    history.future.pop();
+  } else if (mode !== 'restore') {
+    if (!historyGroup || historyGroup.id !== idea.id || !historyGroup.captured) {
+      history.past.push(history.snapshot);
+      if (history.past.length > 100) history.past.shift();
+      if (historyGroup?.id === idea.id) historyGroup.captured = true;
+    }
+    history.future = [];
+  }
+  history.snapshot = next;
+}
+
+function restoreProjectHistory(direction) {
+  if (busy || recording || countIn || adminView) return;
+  const history = historyFor(project);
+  const from = direction === 'undo' ? history.past : history.future;
+  const to = direction === 'undo' ? history.future : history.past;
+  const snapshot = from.pop();
+  if (!snapshot) return;
+  to.push(history.snapshot);
+  history.snapshot = snapshot;
+  historyGroup = undefined;
+  stopPlayback();
+  const restored = JSON.parse(snapshot);
+  const index = session.projects.findIndex(({ id }) => id === restored.id);
+  if (index < 0) return;
+  session.projects[index] = restored;
+  project = restored;
+  const track = project.tracks.find(({ id }) => id === selectedId) ?? project.tracks[0];
+  selectedId = track?.id;
+  if (!track?.clips.some(({ id }) => id === selectedClipId)) selectedClipId = undefined;
+  persist(project, { historyMode: 'restore' });
+  render();
+}
+
+function persist(changed = project, { historyMode = 'edit' } = {}) {
   if (adminView) return false;
   try {
+    if (changed) recordProjectHistory(changed, historyMode);
     if (account) {
       savePreference(`active.${scope()}`, session.activeId);
       if (changed && cloud?.save(changed) === false) {
@@ -117,6 +186,7 @@ function persist(changed = project) {
       setSaveStatus('local');
     }
     rememberView();
+    updateHistoryControls();
     return true;
   } catch {
     setSaveStatus('unavailable');
@@ -171,7 +241,7 @@ function renderTimeline() {
   const rows = project.tracks.map((track, index) => {
     const meta = trackMeta[track.instrument];
     const active = track.id === selectedId;
-    const rec = recording?.track.id === track.id;
+    const rec = recording?.track.id === track.id || countIn?.track.id === track.id;
     const label = escapeHtml(track.name);
     const classes = `${active ? ' is-selected' : ''}${track.muted ? ' is-muted' : ''}`;
     return `<div class="track-label${classes}" style="${styles(meta)}" data-track-label="${track.id}">
@@ -197,6 +267,9 @@ function renderTimeline() {
 
 function renderInspector() {
   const track = selectedTrack();
+  $('tune-track').textContent = track?.name ?? 'Piste';
+  $('perfect-tune').setAttribute('aria-pressed', String(Boolean(track?.perfectTune)));
+  $('perfect-tune').disabled = !track || Boolean(trackMeta[track.instrument].drum) || Boolean(adminView || busy || recording);
   if (!track) {
     $('inspector').innerHTML = `<span class="inspector-empty">${icon('mic')} ${adminView ? 'Ce projet ne contient aucune piste.' : 'Ajoutez une piste pour enregistrer votre première idée.'}</span>`;
     return;
@@ -215,7 +288,6 @@ function renderInspector() {
       ${meta.drum ? '' : `<div class="glide-buttons" aria-label="Glissé des notes">
         <button type="button" class="button small-button" id="glide" aria-pressed="${track.glide}" title="Glisser de hauteur entre les notes proches" ${disabled}>Glide</button>
         <button type="button" class="button small-button" id="auto-glide" aria-pressed="${Boolean(track.autoGlide)}" title="Chevaucher les notes voisines pour jouer les phrases en legato" ${disabled}>Auto Glide</button>
-        <button type="button" class="button small-button" id="perfect-tune" aria-pressed="${Boolean(track.perfectTune)}" title="Ajuster les tenues de notes en conservant les glissés" ${disabled}>Perfect Tune</button>
       </div>`}
       ${(track.glide || track.autoGlide) && !meta.drum ? `<label class="glide-time" title="Durée du glide"><input id="glide-time" ${disabled} aria-label="Durée du glide" type="range" min="0.02" max="0.5" step="0.01" value="${track.glideTime}"><output for="glide-time">${Math.round(track.glideTime * 1000)} ms</output></label>` : ''}
       <div class="quantize-controls">
@@ -232,6 +304,7 @@ function renderInspector() {
       ${meta.drum ? `<button type="button" class="button small-button edit-notes-button" data-edit-drums>${icon('drum')} <span>Boîte à rythmes</span></button>` :
       clip ? `<button type="button" class="button small-button edit-notes-button" data-edit-notes>${icon('piano')} <span>${adminView ? 'Voir les notes' : 'Éditer les notes'}</span></button>` :
       adminView ? '' : `<button type="button" class="button small-button edit-notes-button" data-new-midi>${icon('plus')} <span>Clip MIDI</span></button>`}
+      ${clip?.recordingId && !meta.drum && !adminView ? `<button type="button" class="button small-button" data-clean-voice>Nettoyer la prise</button>` : ''}
       ${clip?.recordingId ? `<button type="button" class="icon-button" data-preview-original aria-label="Écouter la prise originale" title="Écouter la prise originale">${icon('mic')}</button>
       <button type="button" class="icon-button" data-download-audio aria-label="Télécharger la prise originale" title="Télécharger la prise originale">${icon('download')}</button>` : ''}
       ${clip && !adminView ? `<button type="button" class="icon-button" data-delete-clip aria-label="Supprimer le clip" title="Supprimer le clip">${icon('trash')}</button>` : ''}
@@ -240,13 +313,16 @@ function renderInspector() {
 }
 
 function render() {
+  updateHistoryControls();
   $('project-name').textContent = project.name;
   updateTransportModes();
   $('bpm').value = project.bpm;
   $('transpose').value = project.transpose;
-  $('record').classList.toggle('is-recording', Boolean(recording && !busy));
-  $('record').innerHTML = recording && !busy ? `${icon('square')}<span>Terminer la prise</span>` : `${icon('mic')}<span>${busy ? 'Traitement…' : 'Enregistrer'}</span>`;
-  $('record').disabled = busy || Boolean(adminView);
+  $('record').classList.toggle('is-recording', Boolean(recording && !busy) || Boolean(countIn));
+  $('record').innerHTML = countIn ? `${icon('square')}<span>Annuler</span>` : recording && !busy ? `${icon('square')}<span>Terminer la prise</span>` : `${icon('mic')}<span>${busy ? 'Traitement…' : 'Enregistrer'}</span>`;
+  $('record').disabled = (busy && !countIn) || Boolean(adminView);
+  $('count-in').value = String(countInBeats);
+  $('count-in').disabled = Boolean(countIn || recording || busy || adminView);
   $('open-projects').disabled = Boolean(adminView);
   $('upload-drum-kit').disabled = Boolean(adminView || busy || recording);
   for (const control of document.querySelectorAll('.transport-settings :is(input,button)')) {
@@ -255,8 +331,8 @@ function render() {
   $('admin-view').hidden = !adminView;
   $('admin-view-label').textContent = adminView ? `Projet de ${adminView.owner.name} · Lecture seule` : '';
   $('storage-label').textContent = account ? 'Sauvegarde automatique de vos projets sur cet appareil et sur votre compte.' : 'Vos prises restent sur cet appareil.';
-  $('record').setAttribute('aria-label', busy ? 'Traitement de la prise' : recording ? 'Terminer la prise' : 'Enregistrer sur la piste sélectionnée');
-  $('record-strip').hidden = !recording || busy;
+  $('record').setAttribute('aria-label', countIn ? 'Annuler le décompte' : busy ? 'Traitement de la prise' : recording ? 'Terminer la prise' : 'Enregistrer sur la piste sélectionnée');
+  $('record-strip').hidden = !(countIn || (recording && !busy));
   renderTimeline();
   renderInspector();
 }
@@ -307,7 +383,10 @@ function syncClick() {
     return;
   }
   if (recording && !busy) {
-    startClick('recording', { startTime: recording.audioStart, offset: recording.start * secondsPerBeat() });
+    const context = engine.getContext();
+    const elapsed = (performance.now() - recording.since) / 1000;
+    const position = recording.start + beatsAtTime(makeTempoTimeline(recording.tempoMap, recording.tempoMap[0].bpm), elapsed);
+    startClick('recording', { startTime: context.currentTime + 0.02, offset: position * secondsPerBeat() });
   } else if (playback) {
     const { startTime, offset, duration, loopLength } = playback;
     startClick('playback', { startTime, offset, duration: loopLength ? undefined : duration, loopLength });
@@ -316,16 +395,27 @@ function syncClick() {
   }
 }
 
+function stopVoiceSources() {
+  for (const { source, gain } of voiceSources) {
+    try {
+      const now = source.context.currentTime;
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setTargetAtTime(0, now, 0.006);
+      source.stop(now + 0.02);
+    } catch { /* Already stopped. */ }
+  }
+  voiceSources.clear();
+}
+
 function stopPlayback(reset = false) {
   playbackRequest += 1;
+  clearTimeout(retimeTimer);
+  retimeTimer = undefined;
   startingPlayback = false;
   playback = undefined;
   clickMode = undefined;
   engine.stop();
-  for (const source of voiceSources) {
-    try { source.stop(); } catch { /* already stopped */ }
-  }
-  voiceSources.clear();
+  stopVoiceSources();
   if (reset) cursor = 0;
   transportButton();
   updatePosition();
@@ -339,7 +429,9 @@ function noteTracks(tracks, source = project) {
       ...track,
       instrument: track.instrument === 'voice' ? 'soft-lead' : track.instrument,
       name: track.name,
-      notes: track.clips.flatMap((clip) => arrangeClip(clip, track, { bpm: source.bpm }).map((note) => ({
+      notes: track.clips.flatMap((clip) => arrangeClip({
+        ...clip, notes: clip.notes.map((note, index) => ({ ...note, sourceId: `${clip.id}:${index}` })),
+      }, track, { bpm: source.bpm }).map((note) => ({
         ...note,
         pitch: clamp(note.pitch + shift, 0, 127),
         start: (clip.start + note.start) * beat,
@@ -394,9 +486,15 @@ async function previewDrum(track, velocity = 100) {
   else await engine.preview(track.instrument, percussionPitch(track), { velocity, trackId: track.id });
 }
 
-async function getVoiceAudio(clip, context, projectId) {
+async function getVoiceAudio(clip, context, projectId = project.id) {
+  const key = `${audioKey(clip.recordingId, adminView?.owner.id ?? account?.id)}:${projectId}`;
+  if (decodedVoice.has(key)) return decodedVoice.get(key);
   const blob = await getRecording(clip, projectId);
-  return blob ? decodeAudio(blob, context) : undefined;
+  if (!blob) return undefined;
+  const buffer = await decodeAudio(blob, context);
+  if (decodedVoice.size >= 4) decodedVoice.delete(decodedVoice.keys().next().value);
+  decodedVoice.set(key, buffer);
+  return buffer;
 }
 
 function usesOriginalAudio(track, clip) {
@@ -436,57 +534,65 @@ function startVoice(context, buffer, when, { offset = 0, rate = 1, duration, vol
   source.playbackRate.value = rate;
   gain.gain.value = clamp(volume, 0, 1);
   source.connect(gain).connect(context.destination);
+  const voice = { source, gain };
   source.addEventListener('ended', () => {
-    voiceSources.delete(source);
+    voiceSources.delete(voice);
     source.disconnect();
     gain.disconnect();
   });
-  voiceSources.add(source);
+  voiceSources.add(voice);
   source.start(when, offset, seconds);
 }
 
 function playOriginalCycle(context, originals, { startTime, offset, duration }, bpm) {
-  const beat = 60 / bpm;
   const end = offset + duration;
   for (const { clip, track, buffer } of originals) {
-    const start = clip.start * beat;
-    const rate = bpm / (clip.recordedBpm || bpm);
-    const position = Math.max(start, offset + Math.max(0, context.currentTime - startTime));
-    if (position >= end) continue;
-    startVoice(context, buffer, startTime + position - offset, {
-      offset: (position - start) * rate, rate, duration: end - position, volume: track.volume,
-    });
+    for (const section of recordingSections(clip, buffer, bpm)) {
+      const position = Math.max(section.start, offset + Math.max(0, context.currentTime - startTime));
+      const sectionEnd = section.start + section.sourceDuration / section.rate;
+      const stop = Math.min(end, sectionEnd);
+      if (position >= stop) continue;
+      startVoice(context, buffer, startTime + position - offset, {
+        offset: section.sourceOffset + (position - section.start) * section.rate,
+        rate: section.rate, duration: stop - position, volume: track.volume,
+      });
+    }
   }
 }
 
-async function playTracksInRange(tracks, { fromBeat, toBeat, loop = false, midiClipId, allowSilent = false }) {
+async function playTracksInRange(tracks, {
+  fromBeat, toBeat, loop = false, midiClipId, allowSilent = false, preparedOriginals, resolvePosition, retime = false,
+}) {
   const request = playbackRequest;
   const bpm = project.bpm;
   const beat = 60 / bpm;
   const context = await engine.resume();
   if (request !== playbackRequest) return null;
   const firstBeat = loop ? 0 : fromBeat;
-  const originals = await loadOriginalAudio(tracks, context, { fromBeat: firstBeat, toBeat, midiClipId });
+  const originals = preparedOriginals ?? await loadOriginalAudio(tracks, context, { fromBeat: firstBeat, toBeat, midiClipId });
   if (request !== playbackRequest) return null;
   const synth = await withKitBuffers(synthesizedTracks(tracks, originals), context);
   if (request !== playbackRequest) return null;
   const hasNotes = synth.some((track) => !track.muted && track.volume !== 0 && track.notes.some((note) =>
     note.start < toBeat * beat && note.start + Math.max(note.duration, track.sampleBuffer?.duration || 0) > firstBeat * beat));
-  const hasVoice = originals.some(({ track, clip, buffer }) =>
-    track.volume !== 0 && clip.start + buffer.duration * (clip.recordedBpm || bpm) / 60 > firstBeat);
+  const hasVoice = originals.some(({ track, clip }) =>
+    track.volume !== 0 && clip.start + clip.length > firstBeat);
   const hasAudio = hasNotes || hasVoice;
   if (!hasAudio && !allowSilent) {
     throw new Error('Aucun son jouable à cet endroit. Vérifiez les pistes actives ou ouvrez le clip pour écouter ses notes MIDI.');
   }
+  const position = resolvePosition ? clamp(resolvePosition(), 0, Math.max(0, toBeat - 0.00001)) : fromBeat;
+  if (retime) stopVoiceSources();
   const timing = await engine.play(synth, {
-    offset: fromBeat * beat,
-    duration: (toBeat - fromBeat) * beat,
-    loop,
+    offset: position * beat,
+    duration: (toBeat - position) * beat,
+    loop, preserveVoices: retime,
     onCycle(cycle) {
       if (request === playbackRequest) playOriginalCycle(context, originals, cycle, bpm);
     },
   });
-  return request === playbackRequest && timing ? { context, hasAudio, ...timing } : null;
+  return request === playbackRequest && timing
+    ? { context, hasAudio, bpm, toBeat, loop, tracks, originals, midiClipId, ...timing } : null;
 }
 
 async function togglePlayback() {
@@ -528,13 +634,18 @@ async function togglePlayback() {
   }
 }
 
+function playbackPosition(timing, at = timing.context.currentTime) {
+  const elapsed = Math.max(0, at - timing.startTime);
+  const position = timing.offset + (timing.loopLength ? elapsed : Math.min(elapsed, timing.duration));
+  return (timing.loopLength ? position % timing.loopLength : position) * timing.bpm / 60;
+}
+
 function animate() {
   cancelAnimationFrame(frame);
   if (playback) {
-    const { context, startTime, offset, duration, loopLength } = playback;
+    const { context, startTime, duration, loopLength } = playback;
     const elapsed = Math.max(0, context.currentTime - startTime);
-    const position = offset + (loopLength ? elapsed : Math.min(elapsed, duration));
-    cursor = (loopLength ? position % loopLength : position) / secondsPerBeat();
+    cursor = playbackPosition(playback);
     if (!loopLength && elapsed >= duration) {
       stopPlayback();
       rememberView();
@@ -548,7 +659,7 @@ function animate() {
     }
     const elapsed = (performance.now() - recording.since) / 1000;
     $('record-time').textContent = formatTime(elapsed);
-    cursor = recording.start + elapsed / secondsPerBeat();
+    cursor = recording.start + beatsAtTime(makeTempoTimeline(recording.tempoMap, recording.tempoMap[0].bpm), elapsed);
     if (cursor >= Number($('timeline').dataset.beats)) renderTimeline();
     updatePosition();
     const canvas = $('waveform');
@@ -582,12 +693,24 @@ function audioEnvelope(buffer, size = 56) {
   return envelope.map((value) => Math.round(value / peak * 100) / 100);
 }
 
+function melodyNotesInBeats(notes, timeline) {
+  return notes.map((note) => ({
+    ...note,
+    start: beatsAtTime(timeline, note.start),
+    duration: beatsAtTime(timeline, note.start + note.duration) - beatsAtTime(timeline, note.start),
+    bends: note.bends?.map((bend) => ({
+      ...bend, time: beatsAtTime(timeline, note.start + bend.time) - beatsAtTime(timeline, note.start),
+    })) ?? [],
+  }));
+}
+
 async function addAudio(track, blob, start, name, fallbackDuration = 0.5,
-  { target = project, id = newId(), bpm = target.bpm, quiet = false } = {}) {
-  const beat = 60 / bpm;
-  const clip = { id, start, length: Math.max(0.25, fallbackDuration / beat), name, notes: [] };
+  { target = project, id = newId(), bpm = target.bpm, tempoMap, quiet = false } = {}) {
+  const timeline = makeTempoTimeline(tempoMap, bpm);
+  const clip = { id, start, length: Math.max(0.25, beatsAtTime(timeline, fallbackDuration)), name, notes: [] };
   clip.recordingId = clip.id;
-  clip.recordedBpm = bpm;
+  clip.recordedBpm = timeline[0].bpm;
+  if (timeline.length > 1) clip.tempoMap = timeline.map(({ time, bpm }) => ({ time, bpm }));
   const key = audioKey(clip.id);
   let savedAudio = true;
   try {
@@ -599,17 +722,12 @@ async function addAudio(track, blob, start, name, fallbackDuration = 0.5,
   let converted = true;
   try {
     const buffer = await decodeAudio(blob, engine.getContext());
-    clip.length = Math.max(0.25, buffer.duration / beat);
+    clip.length = Math.max(0.25, beatsAtTime(timeline, buffer.duration));
     const drumPitch = percussionPitch(track);
     const detected = drumPitch
       ? transcribeRhythm(buffer, drumPitch)
       : transcribeVoice(buffer);
-    clip.notes = detected.map((note) => ({
-      ...note,
-      start: note.start / beat,
-      duration: note.duration / beat,
-      bends: note.bends?.map((bend) => ({ ...bend, time: bend.time / beat })) ?? [],
-    }));
+    clip.notes = melodyNotesInBeats(detected, timeline);
     if (track.instrument === 'voice' || !clip.notes.length) clip.waveform = audioEnvelope(buffer);
   } catch {
     converted = false;
@@ -652,7 +770,7 @@ async function restoreDrafts() {
           continue;
         }
         const { savedAudio, savedProject } = await addAudio(track, draft.blob, draft.start,
-          'Prise récupérée', 0.5, { target, id: draft.id, bpm: draft.bpm, quiet: true });
+          'Prise récupérée', 0.5, { target, id: draft.id, bpm: draft.bpm, tempoMap: draft.tempoMap, quiet: true });
         if (savedProject && savedAudio) await deleteDraft(draft.id).catch(() => {});
         recovered += 1;
       } finally {
@@ -668,6 +786,10 @@ async function restoreDrafts() {
 }
 
 async function recordTrack(id) {
+  if (countIn) {
+    cancelCountIn();
+    return;
+  }
   if (busy || adminView) return;
   if (recording) {
     const take = recording;
@@ -676,14 +798,18 @@ async function recordTrack(id) {
     render();
     try {
       const blob = await capture.stop();
+      clearTimeout(draftTempoTimer);
+      await saveRecordingTempo(take);
       engine.setRecordingMode(false);
       if (!blob.size) throw new Error('La prise est vide. Réessayez.');
       const { savedAudio, savedProject } = await addAudio(take.track, blob, take.start,
-        `Prise ${take.track.clips.length + 1}`, (performance.now() - take.since) / 1000, { id: take.id });
+        `Prise ${take.track.clips.length + 1}`, (performance.now() - take.since) / 1000,
+        { id: take.id, bpm: take.tempoMap[0].bpm, tempoMap: take.tempoMap });
       if (savedAudio && savedProject) await deleteDraft(take.id).catch(() => {});
     } catch (error) {
       notify(error.message || 'Impossible de convertir la prise.', 8500);
     } finally {
+      clearTimeout(draftTempoTimer);
       engine.setRecordingMode(false);
       (await take.draftReady)?.();
       recording = undefined;
@@ -709,9 +835,12 @@ async function recordTrack(id) {
   const takeId = newId();
   const meta = { id: takeId, scope: scope(), projectId: project.id, trackId: track.id,
     start, bpm: project.bpm, createdAt: Date.now() };
-  // Persist even a new local project before its first MediaRecorder chunk arrives.
   persist();
+  const waiting = { track, canceled: false };
+  countIn = waiting;
   busy = true;
+  $('record-label').textContent = 'Préparation du micro…';
+  $('record-time').textContent = '';
   render();
   const draftReady = tryLockDraft(takeId).then(async (release) => {
     if (!release) return null;
@@ -725,8 +854,29 @@ async function recordTrack(id) {
   }).catch(() => null);
   try {
     engine.setRecordingMode(true);
-    const context = engine.getContext();
+    const context = await engine.resume();
+    if (waiting.canceled) throw new DOMException('Décompte annulé.', 'AbortError');
     capture ??= createVoiceCapture({ audioContext: context });
+    await capture.prepare({ echoCancellation: metronomeEnabled || countInBeats > 0 });
+    if (waiting.canceled) throw new DOMException('Décompte annulé.', 'AbortError');
+    if (countInBeats) {
+      waiting.context = context;
+      waiting.anchorTime = context.currentTime + 0.035;
+      waiting.beats = 0;
+      waiting.bpm = project.bpm;
+      clickMode = 'countdown';
+      await engine.startMetronome({
+        bpm: project.bpm, startTime: waiting.anchorTime, duration: countInBeats * secondsPerBeat(),
+      });
+      while (!waiting.canceled) {
+        const progress = waiting.beats + Math.max(0, context.currentTime - waiting.anchorTime) * waiting.bpm / 60;
+        if (progress >= countInBeats) break;
+        $('record-label').textContent = `Décompte · ${Math.min(countInBeats, Math.floor(progress) + 1)} / ${countInBeats}`;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      if (waiting.canceled) throw new DOMException('Décompte annulé.', 'AbortError');
+      stopClick();
+    }
     let warned = false;
     await capture.start({
       echoCancellation: metronomeEnabled,
@@ -742,27 +892,72 @@ async function recordTrack(id) {
         });
       },
     });
-    recording = { id: takeId, track, start, since: performance.now(), audioStart: context.currentTime + 0.02, draftReady };
+    recording = { id: takeId, track, start, since: performance.now(), audioStart: context.currentTime + 0.02,
+      tempoMap: [{ time: 0, bpm: project.bpm }], draftReady };
+    void saveRecordingTempo(recording);
     $('record-label').textContent = track.name;
     $('record-time').textContent = '00:00';
   } catch (error) {
-    engine.setRecordingMode(false);
+    if (!waiting.canceled) capture?.cancelPreparation();
     const release = await draftReady;
     if (release) {
       await deleteDraft(takeId).catch(() => {});
       release();
     }
-    notify(error.name === 'NotAllowedError'
-      ? 'Autorisez le micro dans votre navigateur ou utilisez « Importer un audio ».'
-      : error.message || 'Micro indisponible. Essayez d’importer un audio.', 8500);
+    if (!waiting.canceled) {
+      engine.setRecordingMode(false);
+      notify(error.name === 'NotAllowedError'
+        ? 'Autorisez le micro dans votre navigateur ou utilisez « Importer un audio ».'
+        : error.message || 'Micro indisponible. Essayez d’importer un audio.', 8500);
+    }
+  } finally {
+    if (!waiting.canceled) {
+      if (countIn === waiting) countIn = undefined;
+      busy = false;
+      if (!recording) applyPendingProjects();
+      render();
+      if (recording) {
+        if (metronomeEnabled) syncClick();
+        animate();
+      }
+    }
+  }
+}
+
+function cancelCountIn() {
+  if (!countIn) return;
+  countIn.canceled = true;
+  capture?.cancelPreparation();
+  stopClick();
+  engine.setRecordingMode(false);
+  countIn = undefined;
+  busy = false;
+  render();
+}
+
+async function cleanVoiceTrack(track) {
+  const clip = track.clips.find(({ id }) => id === selectedClipId);
+  if (!clip?.recordingId || recording || busy || adminView) return;
+  if (clip.midiEdited && !window.confirm('Remplacer les notes MIDI modifiées par une nouvelle transcription ?')) return;
+  stopPlayback();
+  busy = true;
+  render();
+  try {
+    const buffer = await getVoiceAudio(clip, engine.getContext());
+    if (!buffer) throw new Error('La prise originale est indisponible.');
+    const notes = transcribeVoice(buffer);
+    if (!notes.length) throw new Error('Aucune note claire détectée dans cette prise.');
+    const timeline = makeTempoTimeline(clip.tempoMap, clip.recordedBpm || project.bpm);
+    clip.notes = melodyNotesInBeats(notes, timeline);
+    clip.midiEdited = true;
+    persist();
+    notify(`Prise nettoyée · ${notes.length} note${notes.length === 1 ? '' : 's'} MIDI.`);
+  } catch (error) {
+    notify(error.message || 'La transcription de la prise a échoué.', 8500);
   } finally {
     busy = false;
-    if (!recording) applyPendingProjects();
+    applyPendingProjects();
     render();
-    if (recording) {
-      if (metronomeEnabled) syncClick();
-      animate();
-    }
   }
 }
 
@@ -826,7 +1021,20 @@ function select(trackId, clipId) {
 }
 
 const pianoRoll = initPianoRoll({
-  onChange({ clipId, notes, length, expression }) {
+  getHistory() {
+    const history = historyFor(project);
+    return { undo: Boolean(history.past.length), redo: Boolean(history.future.length) };
+  },
+  onHistory(direction) {
+    const active = editingClip && { ...editingClip };
+    if (!active) return;
+    restoreProjectHistory(direction);
+    const track = project.tracks.find(({ id }) => id === active.trackId);
+    const clip = track?.clips.find(({ id }) => id === active.clipId);
+    if (clip) editNotes(track, clip, { preserveView: true });
+    else pianoRoll.close();
+  },
+  onChange({ clipId, notes, length, expression, historyMode }) {
     if (adminView || editingClip?.clipId !== clipId || editingClip.projectId !== project.id) return;
     const track = project.tracks.find(({ id }) => id === editingClip.trackId);
     const clip = track?.clips.find(({ id }) => id === clipId);
@@ -843,7 +1051,7 @@ const pianoRoll = initPianoRoll({
     }
     if (expression && Object.keys(expression).length) clip.expression = expression;
     else delete clip.expression;
-    persist();
+    persist(project, { historyMode });
     renderTimeline();
     renderInspector();
   },
@@ -862,9 +1070,46 @@ const pianoRoll = initPianoRoll({
     const tracks = listening === 'solo'
       ? [{ ...track, muted: false, clips: [clip] }]
       : activeTracks().filter(({ id }) => id !== track.id).concat({ ...track, muted: false });
-    return playTracksInRange(tracks, {
+    const timing = await playTracksInRange(tracks, {
       fromBeat: clip.start, toBeat: clip.start + clip.length, midiClipId: clip.id,
     });
+    if (timing) {
+      playback = timing;
+      transportButton();
+      if (metronomeEnabled) syncClick();
+      animate();
+    }
+    return timing;
+  },
+  getPlaybackPosition() {
+    return playback ? playbackPosition(playback) : null;
+  },
+  onTrackControl(key, value) {
+    const track = project.tracks.find(({ id }) => id === editingClip?.trackId);
+    if (!track || adminView || !['glide', 'autoGlide', 'perfectTune', 'solo'].includes(key)) return false;
+    track[key] = value;
+    persist();
+    renderInspector();
+    return true;
+  },
+  onTempo(bpm) {
+    applySetting('bpm', bpm);
+    return project.bpm;
+  },
+  onMetronome(value) {
+    metronomeEnabled = value;
+    saveTransportModes();
+    syncClick();
+    return metronomeEnabled;
+  },
+  onQuantize(grid) {
+    const track = project.tracks.find(({ id }) => id === editingClip?.trackId);
+    const clip = track?.clips.find(({ id }) => id === editingClip?.clipId);
+    if (!clip || adminView || (grid != null && !QUANTIZE_DIVISIONS.includes(grid))) return;
+    if (grid == null) delete clip.quantize;
+    else clip.quantize = grid;
+    persist();
+    editNotes(track, clip, { preserveView: true });
   },
   onStop() { stopPlayback(); },
   onNavigate(direction) {
@@ -939,6 +1184,14 @@ function editDrumStep({ trackId, start: time, step, velocity }) {
 
 const drumSequencer = initDrumSequencer({
   onToggle: editDrumStep,
+  getHistory() {
+    const history = historyFor(project);
+    return { undo: Boolean(history.past.length), redo: Boolean(history.future.length) };
+  },
+  onHistory(direction) {
+    restoreProjectHistory(direction);
+    if (drumPattern) drumSequencer.update(drumRows(drumPattern.start));
+  },
   onPreview(trackId, velocity) {
     const track = project.tracks.find(({ id }) => id === trackId);
     if (track) void previewDrum(track, velocity).catch(() => notify('Le son est indisponible.'));
@@ -990,7 +1243,7 @@ function editDrums(track, clip) {
 
 const orderedClips = (track) => [...track.clips].sort((first, second) => first.start - second.start);
 
-function editNotes(track, clip) {
+function editNotes(track, clip, { preserveView = false } = {}) {
   if (!track || !clip || recording || busy) return;
   if (trackMeta[track.instrument].drum) {
     editDrums(track, clip);
@@ -1009,6 +1262,8 @@ function editNotes(track, clip) {
     length: clip.length, bpm: project.bpm, expression: clip.expression, notes,
     grid: clip.quantize ?? track.quantizeGrid ?? 16, readOnly: Boolean(adminView),
     hasPrevious: index > 0, hasNext: index < ordered.length - 1,
+    trackOptions: { glide: track.glide, autoGlide: track.autoGlide, perfectTune: track.perfectTune, solo: track.solo },
+    quantized: Boolean(clip.quantize), metronome: metronomeEnabled, preserveView,
   });
 }
 
@@ -1049,19 +1304,97 @@ function openProject(idea) {
   $('timeline-scroll').scrollTo(0, 0);
 }
 
-function applySetting(key, value) {
-  if (recording || busy || adminView) {
+function saveRecordingTempo(take) {
+  const changes = take.tempoMap.map(({ time, bpm }) => ({ time, bpm }));
+  return take.draftReady.then((release) => release ? updateDraftTempo(take.id, changes) : undefined)
+    .catch(() => notify('La sauvegarde de la prise est indisponible.', 8500));
+}
+
+function markRecordingTempo(bpm) {
+  const elapsed = Math.max(0, (performance.now() - recording.since) / 1000);
+  const previous = recording.tempoMap.at(-1);
+  if (elapsed <= previous.time) previous.bpm = bpm;
+  else recording.tempoMap.push({ time: elapsed, bpm });
+  clearTimeout(draftTempoTimer);
+  const take = recording;
+  draftTempoTimer = setTimeout(() => { void saveRecordingTempo(take); }, 100);
+}
+
+function schedulePlaybackRetime() {
+  playbackRequest += 1;
+  if (retimeTimer) return;
+  retimeTimer = setTimeout(async () => {
+    retimeTimer = undefined;
+    const current = playback;
+    if (!current) return;
+    const request = playbackRequest;
+    try {
+      const timing = await playTracksInRange(current.tracks, {
+        fromBeat: playbackPosition(current), toBeat: current.toBeat, loop: current.loop,
+        allowSilent: metronomeEnabled || !current.hasAudio,
+        preparedOriginals: current.originals, midiClipId: current.midiClipId, retime: true,
+        resolvePosition: () => playback ? playbackPosition(playback, playback.context.currentTime + 0.035) : 0,
+      });
+      if (request === playbackRequest && playback && timing) playback = timing;
+    } catch (error) {
+      if (request !== playbackRequest) return;
+      stopPlayback();
+      notify(error.message || 'La lecture a échoué.');
+    }
+  }, 70);
+}
+
+function applySetting(key, value, { preserveInput = false } = {}) {
+  if ((busy && !(countIn && key === 'bpm')) || adminView || (recording && key !== 'bpm')) {
     $(key).value = project[key];
     return;
   }
   const min = Number($(key).min);
   const max = Number($(key).max);
-  const clickWasRunning = clickMode === 'standalone';
-  project[key] = Number.isFinite(value) ? clamp(Math.round(value), min, max) : project[key];
+  const next = Number.isFinite(value) ? clamp(Math.round(value), min, max) : project[key];
+  if (next === project[key]) {
+    if (!preserveInput) $(key).value = next;
+    return;
+  }
+
+  if (key === 'bpm') {
+    const now = playback?.context.currentTime;
+    const position = playback ? playbackPosition(playback, now) : cursor;
+    const restartPending = startingPlayback && !playback;
+    if (countIn?.context) {
+      const now = countIn.context.currentTime;
+      countIn.beats += Math.max(0, now - countIn.anchorTime) * countIn.bpm / 60;
+      countIn.anchorTime = Math.max(now, countIn.anchorTime);
+      countIn.bpm = next;
+    }
+    if (recording) markRecordingTempo(next);
+    project.bpm = next;
+
+    if (playback) {
+      const beat = 60 / next;
+      playback.offset = position * beat;
+      playback.startTime = now;
+      playback.bpm = next;
+      playback.duration = Math.max(0, playback.toBeat - position) * beat;
+      playback.loopLength = playback.loop ? playback.toBeat * beat : undefined;
+      cursor = position;
+      schedulePlaybackRetime();
+    } else if (restartPending) {
+      stopPlayback();
+      void togglePlayback();
+    }
+
+    if (clickMode && !engine.setMetronomeTempo(next)) syncClick();
+    if (!preserveInput) $('bpm').value = next;
+    updatePosition();
+    persist();
+    return;
+  }
+
+  project[key] = next;
   stopPlayback();
   persist();
   render();
-  if (clickWasRunning && metronomeEnabled) syncClick();
 }
 
 function exportPlan(scope) {
@@ -1098,10 +1431,8 @@ async function makeMp3({ source, track, stem }, onProgress) {
   if (!originals.length && !synthTracks.some(({ notes }) => notes.length)) {
     throw new Error('Aucun son à exporter pour cette sélection.');
   }
-  const recordings = originals.map(({ track, clip, buffer }) => ({
-    buffer, start: clip.start * beat, rate: source.bpm / (clip.recordedBpm || source.bpm),
-    volume: track.volume ?? 1,
-  }));
+  const recordings = originals.flatMap(({ track, clip, buffer }) =>
+    recordingSections(clip, buffer, source.bpm).map((section) => ({ ...section, volume: track.volume ?? 1 })));
   onProgress(0.22);
   const mix = await renderInstrumentMix(synthTracks, { duration, recordings });
   onProgress(0.5);
@@ -1151,6 +1482,8 @@ async function downloadRecording(track) {
   }
 }
 
+$('undo-project').addEventListener('click', () => restoreProjectHistory('undo'));
+$('redo-project').addEventListener('click', () => restoreProjectHistory('redo'));
 $('play').addEventListener('click', togglePlayback);
 $('metronome').addEventListener('click', () => {
   metronomeEnabled = !metronomeEnabled;
@@ -1166,12 +1499,23 @@ $('loop').addEventListener('click', () => {
   void togglePlayback();
 });
 $('stop').addEventListener('click', () => {
+  if (countIn) {
+    cancelCountIn();
+    return;
+  }
   if (!recording && !busy) {
     stopPlayback(true);
     rememberView();
   }
 });
 $('record').addEventListener('click', () => recordTrack(selectedId));
+$('count-in').addEventListener('change', (event) => {
+  const value = Number(event.target.value);
+  if ([0, 4, 8].includes(value)) {
+    countInBeats = value;
+    savePreference('count-in', value);
+  }
+});
 const exportsDialog = initExportDialog({
   getSelection: () => ({
     projectName: project.name, trackName: selectedTrack()?.name, hasTrack: Boolean(selectedTrack()),
@@ -1233,12 +1577,54 @@ document.querySelector('.transport-settings').addEventListener('click', (event) 
   const button = event.target.closest('[data-step]');
   if (button) applySetting(button.dataset.step, project[button.dataset.step] + Number(button.dataset.delta));
 });
+$('bpm').addEventListener('input', (event) => {
+  const value = event.target.valueAsNumber;
+  if (Number.isFinite(value) && value >= 30 && value <= 300) {
+    applySetting('bpm', value, { preserveInput: true });
+  }
+});
 for (const key of ['bpm', 'transpose']) {
   $(key).addEventListener('change', (event) => applySetting(key, event.target.valueAsNumber));
   $(key).addEventListener('keydown', (event) => {
     if (event.key === 'Enter') event.target.blur();
   });
 }
+
+let bpmGesture;
+$('bpm').addEventListener('pointerdown', (event) => {
+  if (event.button !== 0 || (busy && !countIn) || adminView) return;
+  event.preventDefault();
+  const field = event.currentTarget;
+  field.setPointerCapture(event.pointerId);
+  bpmGesture = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, bpm: project.bpm, moved: false };
+});
+$('bpm').addEventListener('pointermove', (event) => {
+  if (!bpmGesture || bpmGesture.pointerId !== event.pointerId) return;
+  const horizontal = event.clientX - bpmGesture.x;
+  const vertical = bpmGesture.y - event.clientY;
+  if (!bpmGesture.moved && Math.max(Math.abs(horizontal), Math.abs(vertical)) < 4) return;
+  if (!bpmGesture.moved) {
+    bpmGesture.moved = true;
+    historyGroup = { id: project.id, captured: false };
+    event.currentTarget.classList.add('is-dragging');
+  }
+  const distance = Math.abs(horizontal) >= Math.abs(vertical) ? horizontal : vertical;
+  applySetting('bpm', bpmGesture.bpm + Math.round(distance / 3));
+});
+function finishBpmGesture(event, canceled = false) {
+  if (!bpmGesture || bpmGesture.pointerId !== event.pointerId) return;
+  const { moved } = bpmGesture;
+  bpmGesture = undefined;
+  historyGroup = undefined;
+  event.currentTarget.classList.remove('is-dragging');
+  if (!canceled && !moved) {
+    event.currentTarget.focus();
+    event.currentTarget.select();
+  }
+}
+$('bpm').addEventListener('pointerup', finishBpmGesture);
+$('bpm').addEventListener('pointercancel', (event) => finishBpmGesture(event, true));
+$('bpm').addEventListener('lostpointercapture', (event) => finishBpmGesture(event, true));
 
 let drag;
 let movedClip = false;
@@ -1336,6 +1722,18 @@ $('timeline').addEventListener('dblclick', (event) => {
   }
 });
 
+$('perfect-tune').addEventListener('click', () => {
+  const track = selectedTrack();
+  if (!track || trackMeta[track.instrument].drum || adminView || recording || busy) return;
+  track.perfectTune = !track.perfectTune;
+  stopPlayback();
+  persist();
+  render();
+  if (track.perfectTune && !track.clips.some((clip) => clip.notes.length)) {
+    notify('Perfect Tune corrigera les notes MIDI dès qu’une mélodie sera détectée.');
+  }
+});
+
 $('inspector').addEventListener('change', (event) => {
   if (recording || busy || adminView) return;
   const track = selectedTrack();
@@ -1361,21 +1759,19 @@ $('inspector').addEventListener('click', (event) => {
   if (!track) return;
   if (event.target.closest('[data-preview]')) void previewSelected();
   if (event.target.closest('[data-preview-original]')) void previewSelected(true);
+  if (event.target.closest('[data-clean-voice]')) void cleanVoiceTrack(track);
   if (event.target.closest('[data-download-audio]')) void downloadRecording(track);
   if (event.target.closest('[data-edit-notes]')) editNotes(track, track.clips.find(({ id }) => id === selectedClipId));
   if (event.target.closest('[data-edit-drums]')) editDrums(track, track.clips.find(({ id }) => id === selectedClipId));
   if (adminView) return;
   if (event.target.closest('[data-new-midi]')) makeMidiClip(track);
-  if (event.target.closest('#glide, #auto-glide, #perfect-tune')) {
-    const settings = { glide: 'glide', 'auto-glide': 'autoGlide', 'perfect-tune': 'perfectTune' };
+  if (event.target.closest('#glide, #auto-glide')) {
+    const settings = { glide: 'glide', 'auto-glide': 'autoGlide' };
     const setting = settings[event.target.closest('button').id];
     track[setting] = !track[setting];
     stopPlayback();
     persist();
     render();
-    if (setting === 'perfectTune' && track.perfectTune && !track.clips.some((clip) => clip.notes.length)) {
-      notify('Perfect Tune corrigera les notes MIDI dès qu’une mélodie sera détectée.');
-    }
   }
   if (event.target.closest('[data-quantize], [data-clear-quantize]')) {
     const clear = Boolean(event.target.closest('[data-clear-quantize]'));
@@ -1409,11 +1805,6 @@ $('inspector').addEventListener('click', (event) => {
     if (!clip || !window.confirm(`Supprimer « ${clip.name} » ?`)) return;
     stopPlayback();
     track.clips = track.clips.filter(({ id }) => id !== clip.id);
-    if (clip.recordingId) {
-      const key = audioKey(clip.recordingId);
-      liveRecordings.delete(key);
-      deleteRecording(key).catch(() => {});
-    }
     selectedClipId = undefined;
     persist();
     render();
@@ -1505,6 +1896,14 @@ $('audio-file').addEventListener('change', async (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
+  if ((event.ctrlKey || event.metaKey) && !event.target.closest('input, textarea, select, dialog, [contenteditable]')) {
+    const key = event.key.toLowerCase();
+    if (key === 'z' || key === 'y') {
+      event.preventDefault();
+      restoreProjectHistory(key === 'y' || event.shiftKey ? 'redo' : 'undo');
+      return;
+    }
+  }
   if (event.code !== 'Space' || event.repeat || event.target.closest('input, button, textarea, dialog, [contenteditable]')) return;
   event.preventDefault();
   togglePlayback();
@@ -1519,6 +1918,11 @@ function reconcileProjects(projects) {
   const updated = projects.find(({ id }) => id === session.activeId);
   const focused = updated ?? projects[0];
   const changed = JSON.stringify(focused) !== JSON.stringify(project);
+  if (changed) {
+    const key = `${scope()}:${focused.id}`;
+    const history = projectHistories.get(key);
+    if (history && history.snapshot !== JSON.stringify(focused)) projectHistories.delete(key);
+  }
   session = { activeId: focused.id, projects };
   if (changed) {
     stopPlayback();
@@ -1575,6 +1979,7 @@ async function activateAccount(user, offline = false) {
     drumSequencer.close();
   }
   decodedKit.clear();
+  decodedVoice.clear();
   pendingCloudProjects = undefined;
   adminView = undefined;
   account = user ?? undefined;

@@ -19,6 +19,8 @@ const paths = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   square: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/>',
+  undo: '<path d="M9 7 4 12l5 5M4 12h10a6 6 0 0 1 6 6"/>',
+  redo: '<path d="m15 7 5 5-5 5m5-5H10a6 6 0 0 0-6 6"/>',
   upload: '<path d="M12 16V4m-4 4 4-4 4 4M4 16v4h16v-4"/>',
   volume: '<path d="M11 5 6 9H3v6h3l5 4zm4 4a4.2 4.2 0 0 1 0 6m2-8a7 7 0 0 1 0 10"/>',
   waveform: '<path d="M2 12h3l3-6 3 13 3-15 3 12 2-4h3"/>',

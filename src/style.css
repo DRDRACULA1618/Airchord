@@ -113,6 +113,8 @@ button, input { -webkit-tap-highlight-color: transparent; }
 .stepper button { padding: 0; min-width: 24px; color: #5f5a50; }
 .stepper button:hover { background: #eeebe3; }
 .stepper input { width: 35px; color: var(--ink); font-size: 12px; font-weight: 750; appearance: textfield; }
+#bpm { touch-action: none; cursor: ns-resize; }
+#bpm.is-dragging { cursor: grabbing; }
 .stepper input::-webkit-inner-spin-button, .stepper input::-webkit-outer-spin-button { appearance: none; margin: 0; }
 .transport-modes { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; }
 .transport-modes .button { min-height: 37px; padding-inline: 9px; gap: 6px; color: #575247; font-size: 12px; }
@@ -122,6 +124,16 @@ button, input { -webkit-tap-highlight-color: transparent; }
 .record-button:hover, .primary:hover { background: #fa7959; border-color: #fa7959; }
 .record-button.is-recording { color: #fff9f4; background: #b63825; border-color: #b63825; }
 
+.studio-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 7px 12px; border-bottom: 1px solid var(--border); }
+.history-controls, .tune-control { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.history-controls .icon-button { width: 31px; height: 31px; border-color: var(--border); }
+.history-controls .icon-button:disabled { opacity: .4; cursor: default; }
+.count-in-control { display: inline-flex; align-items: center; gap: 5px; color: #5d574c; font-size: 11px; font-weight: 700; }
+.count-in-control select { height: 31px; max-width: 86px; border: 1px solid var(--border); border-radius: 7px; padding: 0 4px; background: var(--panel); font: inherit; }
+.tune-control { margin-left: auto; }
+#tune-track { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; font-weight: 650; }
+#perfect-tune[aria-pressed="true"] { color: #7f2915; background: #ffdfd0; border-color: #edb7a3; }
+#perfect-tune:disabled { cursor: default; }
 .timeline-scroll { overflow: auto; max-height: 570px; scrollbar-color: #c9c1b4 #f8f5ee; }
 .timeline { position: relative; display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); grid-template-rows: var(--ruler); grid-auto-rows: var(--row); min-width: max(100%, calc(var(--rail) + max(var(--lane-min), var(--bars) * var(--bar-width)))); }
 .track-label { display: flex; align-items: center; position: sticky; left: 0; z-index: 3; background: #fffdf8; border-right: 1px solid #e4dfd1; border-bottom: 1px solid var(--border); padding: 0 10px 0 13px; min-width: 0; }
@@ -299,6 +311,9 @@ kbd { font-size: 10px; font-weight: 600; background: #f0ede4; border: 1px solid 
   .transport-modes .button { padding-inline: 7px; }
   .record-button { padding: 0 9px; min-height: 37px; gap: 5px; font-size: 12px; }
   .record-button svg { width: 15px; height: 15px; }
+  .studio-tools { gap: 6px 8px; padding: 7px 8px; }
+  .tune-control { margin-left: 0; }
+  #tune-track { max-width: 90px; }
   .timeline-scroll { max-height: 52vh; }
   .track-label { padding: 0 4px 0 6px; }
   .track-heading { padding-left: 11px; }

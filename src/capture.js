@@ -63,13 +63,43 @@ function connectWaveform(recording, context) {
 
 export function createVoiceCapture({ audioContext } = {}) {
   let active = null;
+  let prepared = null;
+  let prepareRequest = 0;
   let ownContext = null;
-  let starting = false;
+  let starting = null;
   let disposed = false;
 
   function release(recording) {
     disconnectWaveform(recording);
     stopTracks(recording.stream);
+  }
+
+  async function prepare({ echoCancellation = false } = {}) {
+    if (disposed) throw new Error('Le microphone a été déconnecté.');
+    if (starting || active || prepared) throw new Error('Un enregistrement est déjà en cours.');
+    if (!globalThis.navigator?.mediaDevices?.getUserMedia || !globalThis.MediaRecorder) {
+      throw new Error('Le microphone nécessite une page HTTPS et un navigateur compatible.');
+    }
+    const pending = { kind: 'prepare' };
+    starting = pending;
+    const request = ++prepareRequest;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints(echoCancellation) });
+      if (disposed || request !== prepareRequest) {
+        stopTracks(stream);
+        throw new DOMException('Décompte annulé.', 'AbortError');
+      }
+      prepared = stream;
+    } finally {
+      if (starting === pending) starting = null;
+    }
+  }
+
+  function cancelPreparation() {
+    prepareRequest += 1;
+    if (starting?.kind === 'prepare') starting = null;
+    stopTracks(prepared);
+    prepared = null;
   }
 
   async function start({ onChunk, echoCancellation = false } = {}) {
@@ -81,7 +111,8 @@ export function createVoiceCapture({ audioContext } = {}) {
       throw new Error('Le microphone nécessite une page HTTPS et un navigateur compatible.');
     }
 
-    starting = true;
+    const pending = { kind: 'record' };
+    starting = pending;
     let stream;
     let recording;
     try {
@@ -97,7 +128,12 @@ export function createVoiceCapture({ audioContext } = {}) {
         // Recording can continue if previewing the waveform is unavailable.
       }
 
-      stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints(echoCancellation) });
+      if (prepared) {
+        stream = prepared;
+        prepared = null;
+      } else {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints(echoCancellation) });
+      }
       if (disposed) throw new Error('Le microphone a été déconnecté.');
 
       const recorder = makeRecorder(stream);
@@ -130,7 +166,7 @@ export function createVoiceCapture({ audioContext } = {}) {
       else stopTracks(stream);
       throw error;
     } finally {
-      starting = false;
+      if (starting === pending) starting = null;
     }
   }
 
@@ -178,6 +214,8 @@ export function createVoiceCapture({ audioContext } = {}) {
   }
 
   return {
+    prepare,
+    cancelPreparation,
     start,
     stop,
     setEchoCancellation,
@@ -191,6 +229,7 @@ export function createVoiceCapture({ audioContext } = {}) {
     },
     dispose() {
       disposed = true;
+      cancelPreparation();
       if (active) {
         release(active);
         active = null;

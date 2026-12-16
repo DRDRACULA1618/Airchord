@@ -13,17 +13,13 @@ export function animateBrandIntro() {
     <div class="brand-intro__word">
       <span class="brand-intro__pair"><span class="brand-intro__initial">A</span><span class="brand-intro__fold">IR</span></span><span class="brand-intro__pair"><span class="brand-intro__initial">C</span><span class="brand-intro__fold">HORD</span></span>
     </div>
-    <img class="brand-intro__mark" alt="" width="64" height="64">
   `;
   const word = overlay.querySelector('.brand-intro__word');
-  const mark = overlay.querySelector('.brand-intro__mark');
-  mark.src = document.querySelector('link[rel~="icon"]')?.href ?? new URL('favicon.svg', document.baseURI).href;
   document.body.append(overlay);
 
   if (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ||
       !globalThis.Element?.prototype.animate) {
-    word.hidden = true;
-    mark.style.opacity = '1';
+    word.textContent = 'AC';
     setTimeout(() => overlay.remove(), 900);
     return;
   }
@@ -55,17 +51,9 @@ export function animateBrandIntro() {
     ], foldMotion);
   });
 
-  word.animate([{ opacity: 1 }, { opacity: 0 }], {
-    delay: 820, duration: 130, easing: 'ease-out', fill: 'forwards',
-  });
-  mark.animate([
-    { opacity: 0, transform: 'scale(.82)' },
-    { offset: .72, opacity: 1, transform: 'scale(1.025)' },
-    { opacity: 1, transform: 'scale(1)' },
-  ], { delay: 862, duration: 218, easing: 'cubic-bezier(.22, .61, .36, 1)', fill: 'forwards' });
 
   const fade = overlay.animate([{ opacity: 1 }, { opacity: 0 }], {
-    delay: 1235, duration: 240, easing: 'ease-in-out', fill: 'forwards',
+    delay: 1310, duration: 240, easing: 'ease-in-out', fill: 'forwards',
   });
   const remove = () => overlay.remove();
   const timeout = setTimeout(remove, 1800);

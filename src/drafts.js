@@ -86,6 +86,17 @@ export function appendDraftChunk(id, blob) {
   });
 }
 
+export function updateDraftTempo(id, tempoMap) {
+  const saved = tempoMap.map(({ time, bpm }) => ({ time, bpm }));
+  return withDrafts('readwrite', (drafts) => {
+    const request = drafts.get(id);
+    request.onsuccess = () => {
+      if (!request.result) return;
+      drafts.put({ ...request.result, tempoMap: saved });
+    };
+  });
+}
+
 export function getDrafts(scope) {
   return withDrafts('readonly', (drafts, chunks) => {
     const draftsWithAudio = [];

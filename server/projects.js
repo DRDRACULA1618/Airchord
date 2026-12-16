@@ -50,6 +50,13 @@ function validExpression(expression) {
       ['up', 'down'].includes(strum.direction)));
 }
 
+function validTempoMap(changes) {
+  return Array.isArray(changes) && changes.length > 0 &&
+    changes.every((change, index) => isObject(change) &&
+      inRange(change.time, 0, MAX_BEATS * 60) && inRange(change.bpm, 1, 400) &&
+      (index === 0 ? change.time === 0 : change.time > changes[index - 1].time));
+}
+
 function validClip(clip) {
   return isObject(clip) &&
     validId(clip.id) &&
@@ -61,6 +68,7 @@ function validClip(clip) {
     (clip.midiEdited == null || typeof clip.midiEdited === 'boolean') &&
     (clip.expression == null || validExpression(clip.expression)) &&
     (clip.recordedBpm == null || inRange(clip.recordedBpm, 1, 400)) &&
+    (clip.tempoMap == null || validTempoMap(clip.tempoMap)) &&
     (clip.waveform == null || (Array.isArray(clip.waveform) &&
       clip.waveform.length <= 4096 && clip.waveform.every((value) => inRange(value, 0, 1)))) &&
     Array.isArray(clip.notes) &&
