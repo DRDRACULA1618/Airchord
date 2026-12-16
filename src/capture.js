@@ -63,7 +63,7 @@ export function createVoiceCapture({ audioContext } = {}) {
     stopTracks(recording.stream);
   }
 
-  async function start() {
+  async function start({ onChunk } = {}) {
     if (disposed) throw new Error('Le microphone a été déconnecté.');
     if (starting || (active && active.recorder.state !== 'inactive')) {
       throw new Error('Un enregistrement est déjà en cours.');
@@ -103,7 +103,10 @@ export function createVoiceCapture({ audioContext } = {}) {
       recording = { recorder, stream };
       recording.outcome = new Promise((resolve) => {
         recorder.addEventListener('dataavailable', ({ data }) => {
-          if (data.size) chunks.push(data);
+          if (!data.size) return;
+          const index = chunks.length;
+          chunks.push(data);
+          onChunk?.(data, { index, mimeType: data.type || recorder.mimeType });
         });
         recorder.addEventListener('stop', () => {
           release(recording);

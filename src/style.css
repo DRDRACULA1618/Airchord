@@ -299,3 +299,9 @@ kbd { font-size: 10px; font-weight: 600; background: #f0ede4; border: 1px solid 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+.admin-view { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; margin-bottom: 12px; border: 1px solid #e9c597; border-radius: 10px; background: #fff3dd; color: #624615; font-size: 13px; font-weight: 650; }
+.admin-view .button { min-height: 34px; }
+@media (max-width: 480px) {
+  .admin-view { flex-wrap: wrap; }
+}

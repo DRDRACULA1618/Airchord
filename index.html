@@ -32,6 +32,10 @@
       <button class="button project-button" id="open-projects"><span data-icon="folder"></span><span id="project-name"></span><span data-icon="chevron-down"></span></button>
     </section>
 
+    <div id="admin-view" class="admin-view" hidden>
+      <span id="admin-view-label"></span>
+      <button class="button" id="close-admin-view" type="button">Revenir à mes projets</button>
+    </div>
     <section class="workstation" aria-label="Séquenceur multipiste">
       <div class="transport">
         <div class="transport-buttons">
@@ -74,7 +78,7 @@
     </section>
 
     <div class="studio-footer">
-      <span><span data-icon="hard-drive"></span> Vos prises restent sur cet appareil.</span>
+      <span><span data-icon="hard-drive"></span> <span id="storage-label">Vos prises restent sur cet appareil.</span></span>
       <span class="keyboard-hint"><kbd>Espace</kbd> Lecture / pause</span>
     </div>
     <p id="notice" class="notice" role="status" hidden></p>

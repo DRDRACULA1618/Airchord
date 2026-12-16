@@ -5,6 +5,9 @@ import { createInstrumentEngine } from './instruments.js';
 import { createMidiFile, transcribeRhythm, transcribeVoice } from './transcription.js';
 import { createVoiceCapture, decodeAudio } from './capture.js';
 import { loadSession, saveSession, saveRecording, loadRecording, deleteRecording } from './session.js';
+import { initAccounts } from './accounts.js';
+import { createCloudSync, readRemoteAudio, request } from './cloud.js';
+import { appendDraftChunk, deleteDraft, getDrafts, startDraft, tryLockDraft } from './drafts.js';
 
 const $ = (id) => document.getElementById(id);
 const newId = () => globalThis.crypto?.randomUUID?.() ?? `airchord-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -20,6 +23,12 @@ let session = loadSession({ activeId: demo.id, projects: [demo] });
 if (!Array.isArray(session?.projects) || !session.projects.length) {
   session = { activeId: demo.id, projects: [demo] };
 }
+let localSession = session;
+let account;
+let cloud;
+let adminView;
+let pendingCloudProjects;
+let accountChange = 0;
 let project = session.projects.find(({ id }) => id === session.activeId) ?? session.projects[0];
 let selectedId = project.tracks[0]?.id;
 let selectedClipId;
@@ -37,13 +46,65 @@ const voiceSources = new Set();
 
 document.querySelectorAll('[data-icon]').forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
 
-function persist() {
+function loadPreference(key) {
+  try { return JSON.parse(localStorage.getItem(`airchord.${key}`)); } catch { return null; }
+}
+
+function savePreference(key, value) {
   try {
-    saveSession(session);
-    $('save-status').innerHTML = '<i></i> Sauvegarde locale';
+    if (value == null) localStorage.removeItem(`airchord.${key}`);
+    else localStorage.setItem(`airchord.${key}`, JSON.stringify(value));
+  } catch { /* The editor can still run without view preferences. */ }
+}
+
+const scope = () => account?.id ?? 'local';
+const audioKey = (id, owner = account?.id) => owner ? `${owner}:${id}` : id;
+const viewKey = () => `view.${scope()}.${project.id}`;
+
+function rememberView() {
+  if (!adminView) savePreference(viewKey(), { cursor, selectedId, selectedClipId });
+}
+
+function restoreView() {
+  const view = loadPreference(viewKey());
+  cursor = Math.max(0, Math.min(40000, Number(view?.cursor) || 0));
+  const track = project.tracks.find(({ id }) => id === view?.selectedId) ?? project.tracks[0];
+  selectedId = track?.id;
+  selectedClipId = track?.clips.find(({ id }) => id === view?.selectedClipId)?.id;
+}
+
+function setSaveStatus(status) {
+  const labels = {
+    local: 'Sauvegarde automatique',
+    syncing: 'Synchronisation…',
+    synced: 'Synchronisé sur votre compte',
+    offline: 'Sauvegardé sur cet appareil',
+    error: 'Synchronisation à reprendre',
+    unavailable: 'Sauvegarde indisponible',
+  };
+  const dot = document.createElement('i');
+  if (status === 'unavailable' || status === 'error') dot.className = 'unsaved';
+  $('save-status').replaceChildren(dot, document.createTextNode(labels[status] ?? labels.local));
+}
+
+function persist(changed = project) {
+  if (adminView) return false;
+  try {
+    if (account) {
+      savePreference(`active.${scope()}`, session.activeId);
+      if (changed && cloud?.save(changed) === false) {
+        throw new Error('Sauvegarde locale indisponible.');
+      }
+    } else {
+      saveSession(localSession);
+      setSaveStatus('local');
+    }
+    rememberView();
+    return true;
   } catch {
-    $('save-status').innerHTML = '<i class="unsaved"></i> Sauvegarde indisponible';
-    notify('Le stockage local est indisponible. Exportez votre MIDI pour conserver votre travail.', 10000);
+    setSaveStatus('unavailable');
+    notify('La sauvegarde est indisponible. Exportez votre MIDI pour conserver votre travail.', 10000);
+    return false;
   }
 }
 
@@ -96,18 +157,18 @@ function renderTimeline() {
         <span class="track-number">${String(index + 1).padStart(2, '0')}</span><span class="instrument-icon">${icon(meta.icon)}</span>
         <span class="track-name"><strong>${label}</strong><small>${trackType(track)}${track.solo ? ' · Solo' : ''}</small></span>
       </button>
-      <button type="button" class="track-rec${rec ? ' is-recording' : ''}" aria-pressed="${rec}" aria-label="${rec ? 'Arrêter' : 'Enregistrer sur'} ${label}" title="${rec ? 'Arrêter' : 'Enregistrer sur'} ${label}" data-record="${track.id}"><span></span>REC</button>
-      <button type="button" class="icon-button track-mute" data-mute="${track.id}" aria-pressed="${track.muted}" aria-label="Couper le son de ${label}" title="Couper le son">${icon(track.muted ? 'mute' : 'volume')}</button>
+      <button type="button" class="track-rec${rec ? ' is-recording' : ''}" aria-pressed="${rec}" aria-label="${rec ? 'Arrêter' : 'Enregistrer sur'} ${label}" title="${rec ? 'Arrêter' : 'Enregistrer sur'} ${label}" data-record="${track.id}" ${adminView ? 'disabled' : ''}><span></span>REC</button>
+      <button type="button" class="icon-button track-mute" data-mute="${track.id}" ${adminView ? 'disabled' : ''} aria-pressed="${track.muted}" aria-label="Couper le son de ${label}" title="Couper le son">${icon(track.muted ? 'mute' : 'volume')}</button>
     </div>
     <div class="lane grid-lines${classes}" data-lane="${track.id}" style="${styles(meta)}">
       ${track.clips.map((clip) => `<button type="button" data-clip="${clip.id}" data-track="${track.id}" class="clip${clip.id === selectedClipId ? ' is-clip-selected' : ''}" style="--clip-left:${clip.start / (bars * 4) * 100}%;--clip-width:${clip.length / (bars * 4) * 100}%" title="${escapeHtml(clip.name)} · ${clip.notes.length} notes MIDI"><span class="clip-title">${escapeHtml(clip.name)}</span>${clipVisual(clip, track)}</button>`).join('')}
     </div>`;
   }).join('');
   $('timeline').innerHTML = `<div class="track-label track-heading"><span>Pistes <small>${project.tracks.length}</small></span>
-      <button type="button" class="icon-button add-button" id="add-track" title="Ajouter une piste" aria-label="Ajouter une piste">${icon('plus')}</button>
+      <button type="button" class="icon-button add-button" id="add-track" ${adminView ? 'disabled' : ''} title="Ajouter une piste" aria-label="Ajouter une piste">${icon('plus')}</button>
     </div>
     <div class="ruler grid-lines" id="ruler" aria-label="Mesures">${Array.from({ length: bars }, (_, index) => `<button type="button" data-bar="${index}" aria-label="Aller à la mesure ${index + 1}">${index + 1}</button>`).join('')}</div>
-    ${rows || `<div class="track-label empty-label"></div><div class="lane grid-lines empty-lane"><button type="button" class="button" data-add>${icon('plus')} Ajouter votre première piste</button></div>`}
+    ${rows || `<div class="track-label empty-label"></div><div class="lane grid-lines empty-lane">${adminView ? '' : `<button type="button" class="button" data-add>${icon('plus')} Ajouter votre première piste</button>`}</div>`}
     <div class="playhead-area" aria-hidden="true"><div id="playhead" class="playhead"></div></div>`;
   updatePosition();
 }
@@ -115,7 +176,7 @@ function renderTimeline() {
 function renderInspector() {
   const track = selectedTrack();
   if (!track) {
-    $('inspector').innerHTML = `<span class="inspector-empty">${icon('mic')} Ajoutez une piste pour enregistrer votre première idée.</span>`;
+    $('inspector').innerHTML = `<span class="inspector-empty">${icon('mic')} ${adminView ? 'Ce projet ne contient aucune piste.' : 'Ajoutez une piste pour enregistrer votre première idée.'}</span>`;
     return;
   }
   const meta = trackMeta[track.instrument];
@@ -125,15 +186,15 @@ function renderInspector() {
       <span class="instrument-icon">${icon(meta.icon)}</span><div><strong>${escapeHtml(track.name)}</strong><small>${clip ? `${escapeHtml(clip.name)} · ${clip.notes.length} note${clip.notes.length === 1 ? '' : 's'} MIDI` : 'Piste sélectionnée'}</small></div>
     </div>
     <div class="inspector-controls">
-      <label class="glide-control"><input id="glide" type="checkbox" role="switch" ${track.glide ? 'checked' : ''}><span class="switch" aria-hidden="true"></span><span>Portamento</span></label>
-      ${track.glide && !meta.drum ? `<label class="glide-time" title="Durée du portamento"><input id="glide-time" aria-label="Durée du portamento" type="range" min="0.02" max="0.5" step="0.01" value="${track.glideTime}"><output for="glide-time">${Math.round(track.glideTime * 1000)} ms</output></label>` : ''}
-      <button type="button" class="button small-button" data-solo aria-pressed="${track.solo}">Solo</button>
+      <label class="glide-control"><input id="glide" type="checkbox" role="switch" ${adminView ? 'disabled' : ''} ${track.glide ? 'checked' : ''}><span class="switch" aria-hidden="true"></span><span>Portamento</span></label>
+      ${track.glide && !meta.drum ? `<label class="glide-time" title="Durée du portamento"><input id="glide-time" ${adminView ? 'disabled' : ''} aria-label="Durée du portamento" type="range" min="0.02" max="0.5" step="0.01" value="${track.glideTime}"><output for="glide-time">${Math.round(track.glideTime * 1000)} ms</output></label>` : ''}
+      <button type="button" class="button small-button" data-solo ${adminView ? 'disabled' : ''} aria-pressed="${track.solo}">Solo</button>
       <button type="button" class="button small-button" data-preview>${icon(clip?.recordingId ? 'play' : 'volume')} <span>${clip?.recordingId ? 'Prise voix' : voice ? 'Écouter le MIDI' : 'Écouter'}</span></button>
     </div>
     <div class="inspector-actions">
       ${clip?.recordingId ? `<button type="button" class="icon-button" data-download-audio aria-label="Télécharger la prise originale" title="Télécharger la prise originale">${icon('download')}</button>` : ''}
-      ${clip ? `<button type="button" class="icon-button" data-delete-clip aria-label="Supprimer le clip" title="Supprimer le clip">${icon('trash')}</button>` : ''}
-      <button type="button" class="button import-button" data-import>${icon('upload')} <span>Importer un audio</span></button>
+      ${clip && !adminView ? `<button type="button" class="icon-button" data-delete-clip aria-label="Supprimer le clip" title="Supprimer le clip">${icon('trash')}</button>` : ''}
+      ${adminView ? '' : `<button type="button" class="button import-button" data-import>${icon('upload')} <span>Importer un audio</span></button>`}
     </div>`;
 }
 
@@ -143,7 +204,14 @@ function render() {
   $('transpose').value = project.transpose;
   $('record').classList.toggle('is-recording', Boolean(recording && !busy));
   $('record').innerHTML = recording && !busy ? `${icon('square')}<span>Terminer la prise</span>` : `${icon('mic')}<span>${busy ? 'Traitement…' : 'Enregistrer'}</span>`;
-  $('record').disabled = busy;
+  $('record').disabled = busy || Boolean(adminView);
+  $('open-projects').disabled = Boolean(adminView);
+  for (const control of document.querySelectorAll('.transport-settings :is(input,button)')) {
+    control.disabled = Boolean(adminView);
+  }
+  $('admin-view').hidden = !adminView;
+  $('admin-view-label').textContent = adminView ? `Projet de ${adminView.owner.name} · Lecture seule` : '';
+  $('storage-label').textContent = account ? 'Sauvegarde automatique de vos projets sur cet appareil et sur votre compte.' : 'Vos prises restent sur cet appareil.';
   $('record').setAttribute('aria-label', busy ? 'Traitement de la prise' : recording ? 'Terminer la prise' : 'Enregistrer sur la piste sélectionnée');
   $('record-strip').hidden = !recording || busy;
   renderTimeline();
@@ -197,8 +265,19 @@ function noteTracks(tracks) {
   });
 }
 
-function getRecording(clip) {
-  return liveRecordings.get(clip.recordingId) ?? loadRecording(clip.recordingId);
+async function getRecording(clip) {
+  const projectId = project.id;
+  const ownerId = adminView?.owner.id;
+  const userId = account?.id;
+  const key = audioKey(clip.recordingId, ownerId ?? userId);
+  if (!ownerId) {
+    const local = liveRecordings.get(key) ?? await loadRecording(key).catch(() => null);
+    if (local) return local;
+  }
+  if (!userId) return null;
+  const blob = await readRemoteAudio(projectId, clip.recordingId, ownerId, userId);
+  if (blob && !ownerId) saveRecording(key, blob).catch(() => {});
+  return blob;
 }
 
 async function getVoiceAudio(clip, context) {
@@ -223,6 +302,7 @@ async function togglePlayback() {
   if (recording || busy) return;
   if (playback) {
     stopPlayback();
+    rememberView();
     return;
   }
 
@@ -321,16 +401,18 @@ function audioEnvelope(buffer, size = 56) {
   return envelope.map((value) => Math.round(value / peak * 100) / 100);
 }
 
-async function addAudio(track, blob, start, name, fallbackDuration = 0.5) {
-  const beat = secondsPerBeat();
-  const clip = { id: newId(), start, length: Math.max(0.25, fallbackDuration / beat), name, notes: [] };
+async function addAudio(track, blob, start, name, fallbackDuration = 0.5,
+  { target = project, id = newId(), bpm = target.bpm, quiet = false } = {}) {
+  const beat = 60 / bpm;
+  const clip = { id, start, length: Math.max(0.25, fallbackDuration / beat), name, notes: [] };
   clip.recordingId = clip.id;
-  clip.recordedBpm = project.bpm;
+  clip.recordedBpm = bpm;
+  const key = audioKey(clip.id);
   let savedAudio = true;
   try {
-    await saveRecording(clip.id, blob);
+    await saveRecording(key, blob);
   } catch {
-    liveRecordings.set(clip.id, blob);
+    liveRecordings.set(key, blob);
     savedAudio = false;
   }
   let converted = true;
@@ -351,17 +433,60 @@ async function addAudio(track, blob, start, name, fallbackDuration = 0.5) {
     converted = false;
   }
   track.clips.push(clip);
-  selectedClipId = clip.id;
-  persist();
+  if (target === project) {
+    selectedId = track.id;
+    selectedClipId = clip.id;
+  }
+  const savedProject = persist(target);
+  if (quiet) return { savedAudio, savedProject };
   const { notes } = clip;
   if (!savedAudio) notify('Stockage audio local indisponible. Téléchargez la prise pour la conserver.', 9000);
   else if (!converted) notify('La prise originale est conservée. Le navigateur n’a pas pu la convertir.', 8500);
   else if (!notes.length) notify('Prise audio conservée. Aucune note claire détectée.', 6500);
   else notify(`${notes.length} note${notes.length === 1 ? '' : 's'} MIDI · ${track.name}`);
+  return { savedAudio, savedProject };
+}
+
+async function restoreDrafts() {
+  const targetScope = scope();
+  const drafts = await getDrafts(targetScope).catch(() => []);
+  if (!drafts.length || targetScope !== scope() || adminView || recording || busy) return;
+  busy = true;
+  let recovered = 0;
+  try {
+    for (const draft of drafts) {
+      const target = session.projects.find(({ id }) => id === draft.projectId);
+      const track = target?.tracks.find(({ id }) => id === draft.trackId);
+      if (!track) continue;
+      const release = await tryLockDraft(draft.id);
+      if (!release) continue;
+      try {
+        if (track.clips.some(({ id }) => id === draft.id)) {
+          // A crash between saving the clip and cleaning the draft must not duplicate the take.
+          const key = audioKey(draft.id);
+          const saved = await loadRecording(key).catch(() => null);
+          if (!saved) await saveRecording(key, draft.blob).catch(() => {});
+          if (await loadRecording(key).catch(() => null)) await deleteDraft(draft.id).catch(() => {});
+          continue;
+        }
+        const { savedAudio, savedProject } = await addAudio(track, draft.blob, draft.start,
+          'Prise récupérée', 0.5, { target, id: draft.id, bpm: draft.bpm, quiet: true });
+        if (savedProject && savedAudio) await deleteDraft(draft.id).catch(() => {});
+        recovered += 1;
+      } finally {
+        release();
+      }
+    }
+  } finally {
+    busy = false;
+    applyPendingProjects();
+    render();
+  }
+  if (recovered) notify(recovered === 1 ? 'Une prise interrompue a été récupérée.' : `${recovered} prises interrompues ont été récupérées.`, 8500);
 }
 
 async function recordTrack(id) {
-  if (busy) return;
+  if (busy || adminView) return;
   if (recording) {
     const take = recording;
     busy = true;
@@ -369,13 +494,18 @@ async function recordTrack(id) {
     try {
       const blob = await capture.stop();
       if (!blob.size) throw new Error('La prise est vide. Réessayez.');
-      await addAudio(take.track, blob, take.start, `Prise ${take.track.clips.length + 1}`, (performance.now() - take.since) / 1000);
+      const { savedAudio, savedProject } = await addAudio(take.track, blob, take.start,
+        `Prise ${take.track.clips.length + 1}`, (performance.now() - take.since) / 1000, { id: take.id });
+      if (savedAudio && savedProject) await deleteDraft(take.id).catch(() => {});
     } catch (error) {
       notify(error.message || 'Impossible de convertir la prise.', 8500);
     } finally {
+      (await take.draftReady)?.();
       recording = undefined;
       cursor = take.start;
       busy = false;
+      rememberView();
+      applyPendingProjects();
       render();
     }
     return;
@@ -391,20 +521,54 @@ async function recordTrack(id) {
   selectedId = track.id;
   selectedClipId = undefined;
   const start = Math.round(cursor * 4) / 4;
+  const takeId = newId();
+  const meta = { id: takeId, scope: scope(), projectId: project.id, trackId: track.id,
+    start, bpm: project.bpm, createdAt: Date.now() };
+  // Persist even a new local project before its first MediaRecorder chunk arrives.
+  persist();
   busy = true;
   render();
+  const draftReady = tryLockDraft(takeId).then(async (release) => {
+    if (!release) return null;
+    try {
+      await startDraft(meta);
+      return release;
+    } catch {
+      release();
+      return null;
+    }
+  }).catch(() => null);
   try {
     capture ??= createVoiceCapture({ audioContext: engine.getContext() });
-    await capture.start();
-    recording = { track, start, since: performance.now() };
+    let warned = false;
+    await capture.start({
+      onChunk: (chunk) => {
+        void draftReady.then(async (ready) => {
+          try {
+            if (!ready) throw new Error('Autosauvegarde audio indisponible.');
+            await appendDraftChunk(takeId, chunk);
+          } catch {
+            if (!warned) notify('La prise est en cours. Terminez-la pour enregistrer l’audio.', 8500);
+            warned = true;
+          }
+        });
+      },
+    });
+    recording = { id: takeId, track, start, since: performance.now(), draftReady };
     $('record-label').textContent = track.name;
     $('record-time').textContent = '00:00';
   } catch (error) {
+    const release = await draftReady;
+    if (release) {
+      await deleteDraft(takeId).catch(() => {});
+      release();
+    }
     notify(error.name === 'NotAllowedError'
       ? 'Autorisez le micro dans votre navigateur ou utilisez « Importer un audio ».'
       : error.message || 'Micro indisponible. Essayez d’importer un audio.', 8500);
   } finally {
     busy = false;
+    if (!recording) applyPendingProjects();
     render();
     if (recording) animate();
   }
@@ -442,6 +606,7 @@ async function previewSelected() {
 function select(trackId, clipId) {
   selectedId = trackId;
   selectedClipId = clipId;
+  rememberView();
   renderTimeline();
   renderInspector();
 }
@@ -450,6 +615,7 @@ function seek(beat) {
   if (recording || busy) return;
   stopPlayback();
   cursor = Math.max(0, beat);
+  rememberView();
   updatePosition();
 }
 
@@ -463,16 +629,15 @@ function openProject(idea) {
   stopPlayback(true);
   project = idea;
   session.activeId = idea.id;
-  selectedId = idea.tracks[0]?.id;
-  selectedClipId = undefined;
-  $('projects-dialog').close();
-  persist();
+  restoreView();
+  if ($('projects-dialog').open) $('projects-dialog').close();
+  persist(null);
   render();
   $('timeline-scroll').scrollTo(0, 0);
 }
 
 function applySetting(key, value) {
-  if (recording || busy) {
+  if (recording || busy || adminView) {
     $(key).value = project[key];
     return;
   }
@@ -524,12 +689,15 @@ async function downloadRecording(track) {
 
 $('play').addEventListener('click', togglePlayback);
 $('stop').addEventListener('click', () => {
-  if (!recording && !busy) stopPlayback(true);
+  if (!recording && !busy) {
+    stopPlayback(true);
+    rememberView();
+  }
 });
 $('record').addEventListener('click', () => recordTrack(selectedId));
 $('export').addEventListener('click', exportMidi);
 $('open-projects').addEventListener('click', () => {
-  if (recording || busy) return;
+  if (recording || busy || adminView) return;
   renderProjects();
   $('projects-dialog').showModal();
 });
@@ -569,6 +737,7 @@ $('new-project').addEventListener('submit', (event) => {
   session.projects.push(idea);
   $('new-project').reset();
   openProject(idea);
+  persist(idea);
 });
 
 document.querySelector('.transport-settings').addEventListener('click', (event) => {
@@ -586,7 +755,7 @@ let drag;
 let movedClip = false;
 $('timeline').addEventListener('pointerdown', (event) => {
   const button = event.target.closest('[data-clip]');
-  if (!button || event.button !== 0 || event.pointerType !== 'mouse' || recording || busy || playback) return;
+  if (!button || event.button !== 0 || event.pointerType !== 'mouse' || recording || busy || playback || adminView) return;
   const track = project.tracks.find(({ id }) => id === button.dataset.track);
   const clip = track.clips.find(({ id }) => id === button.dataset.clip);
   drag = { button, clip, x: event.clientX, start: clip.start, track, width: button.parentElement.clientWidth };
@@ -609,6 +778,7 @@ window.addEventListener('pointerup', () => {
     setTimeout(() => { movedClip = false; }, 0);
   }
   drag = undefined;
+  applyPendingProjects();
 });
 window.addEventListener('pointercancel', () => {
   if (drag && movedClip) {
@@ -617,12 +787,13 @@ window.addEventListener('pointercancel', () => {
   }
   drag = undefined;
   movedClip = false;
+  applyPendingProjects();
 });
 
 $('timeline').addEventListener('click', (event) => {
   const target = event.target;
   if (target.closest('#add-track, [data-add]')) {
-    if (!recording && !busy) $('add-dialog').showModal();
+    if (!recording && !busy && !adminView) $('add-dialog').showModal();
     return;
   }
   const record = target.closest('[data-record]');
@@ -633,7 +804,7 @@ $('timeline').addEventListener('click', (event) => {
   }
   if (recording || busy || movedClip) return;
   const mute = target.closest('[data-mute]');
-  if (mute) {
+  if (mute && !adminView) {
     const track = project.tracks.find(({ id }) => id === mute.dataset.mute);
     track.muted = !track.muted;
     stopPlayback();
@@ -669,7 +840,7 @@ $('timeline').addEventListener('click', (event) => {
 });
 
 $('inspector').addEventListener('change', (event) => {
-  if (recording || busy) return;
+  if (recording || busy || adminView) return;
   const track = selectedTrack();
   if (!track) return;
   if (event.target.id === 'glide') {
@@ -694,8 +865,9 @@ $('inspector').addEventListener('click', (event) => {
   const track = selectedTrack();
   if (!track) return;
   if (event.target.closest('[data-preview]')) previewSelected();
-  if (event.target.closest('[data-import]')) $('audio-file').click();
   if (event.target.closest('[data-download-audio]')) void downloadRecording(track);
+  if (adminView) return;
+  if (event.target.closest('[data-import]')) $('audio-file').click();
   if (event.target.closest('[data-solo]')) {
     track.solo = !track.solo;
     stopPlayback();
@@ -708,8 +880,9 @@ $('inspector').addEventListener('click', (event) => {
     stopPlayback();
     track.clips = track.clips.filter(({ id }) => id !== clip.id);
     if (clip.recordingId) {
-      liveRecordings.delete(clip.recordingId);
-      deleteRecording(clip.recordingId).catch(() => {});
+      const key = audioKey(clip.recordingId);
+      liveRecordings.delete(key);
+      deleteRecording(key).catch(() => {});
     }
     selectedClipId = undefined;
     persist();
@@ -721,7 +894,7 @@ $('audio-file').addEventListener('change', async (event) => {
   const file = event.target.files[0];
   event.target.value = '';
   const track = selectedTrack();
-  if (!file || !track || busy || recording) return;
+  if (!file || !track || busy || recording || adminView) return;
   stopPlayback();
   busy = true;
   render();
@@ -731,6 +904,7 @@ $('audio-file').addEventListener('change', async (event) => {
     notify(error.message || 'Ce fichier audio n’a pas pu être importé.', 8500);
   } finally {
     busy = false;
+    applyPendingProjects();
     render();
   }
 });
@@ -741,4 +915,151 @@ document.addEventListener('keydown', (event) => {
   togglePlayback();
 });
 
+function reconcileProjects(projects) {
+  if (!account || !projects.length) return;
+  if (busy || recording || adminView || drag) {
+    pendingCloudProjects = projects;
+    return;
+  }
+  const updated = projects.find(({ id }) => id === session.activeId);
+  const focused = updated ?? projects[0];
+  const changed = JSON.stringify(focused) !== JSON.stringify(project);
+  session = { activeId: focused.id, projects };
+  if (changed) {
+    stopPlayback();
+    project = focused;
+    restoreView();
+    render();
+  } else {
+    project = focused;
+  }
+  savePreference(`active.${scope()}`, session.activeId);
+  if ($('projects-dialog').open) renderProjects();
+}
+
+function applyPendingProjects() {
+  if (!pendingCloudProjects || adminView) return;
+  // The sync store can now contain a newer edit than the deferred refresh.
+  pendingCloudProjects = undefined;
+  reconcileProjects(cloud.projects);
+}
+
+function openAdminProject({ owner, project: memberProject }) {
+  if (account?.role !== 'admin' || recording || busy) return;
+  rememberView();
+  stopPlayback();
+  adminView = { owner };
+  project = memberProject;
+  cursor = 0;
+  selectedId = project.tracks[0]?.id;
+  selectedClipId = undefined;
+  render();
+  $('timeline-scroll').scrollTo(0, 0);
+}
+
+$('close-admin-view').addEventListener('click', () => {
+  if (!adminView) return;
+  adminView = undefined;
+  openProject(session.projects.find(({ id }) => id === session.activeId) ?? session.projects[0]);
+  applyPendingProjects();
+});
+
+async function activateAccount(user, offline = false) {
+  if (user?.id === account?.id && !offline && account) return;
+  const change = ++accountChange;
+  if (!adminView) rememberView();
+  stopPlayback();
+  cloud?.dispose();
+  cloud = undefined;
+  pendingCloudProjects = undefined;
+  adminView = undefined;
+  account = user ?? undefined;
+  if (!offline) {
+    savePreference('last-account', account && { id: account.id, name: account.name, role: account.role });
+  }
+  if (!account) {
+    session = localSession;
+    project = session.projects.find(({ id }) => id === session.activeId) ?? session.projects[0];
+    setSaveStatus('local');
+  } else {
+    const userId = account.id;
+    cloud = createCloudSync({
+      userId,
+      onStatus: (status) => { if (change === accountChange) setSaveStatus(status); },
+      onChange: (projects) => { if (change === accountChange) reconcileProjects(projects); },
+      readAudio: (_projectId, id) => {
+        const key = audioKey(id, userId);
+        return liveRecordings.get(key) ?? loadRecording(key).catch(() => null);
+      },
+    });
+    const projects = cloud.projects;
+    const active = loadPreference(`active.${userId}`);
+    project = projects.find(({ id }) => id === active) ?? projects[0] ?? makeProject();
+    session = { projects: projects.length ? projects : [project], activeId: project.id };
+    setSaveStatus(offline ? 'offline' : 'syncing');
+  }
+  restoreView();
+  render();
+  if (cloud && !offline) await cloud.refresh();
+  if (change !== accountChange) return;
+  await restoreDrafts();
+}
+
+async function importLocalProjects() {
+  if (!account || !cloud || busy || recording || adminView) return;
+  const existing = new Set(session.projects.map(({ id }) => id));
+  const imports = localSession.projects.filter(({ id }) => !existing.has(id)).map((idea) => structuredClone(idea));
+  if (!imports.length) {
+    notify('Toutes vos idées locales figurent déjà dans votre compte.');
+    return;
+  }
+  const userId = account.id;
+  const store = cloud;
+  busy = true;
+  try {
+    for (const idea of imports) {
+      for (const { recordingId } of idea.tracks.flatMap(({ clips }) => clips)) {
+        if (!recordingId) continue;
+        const audio = liveRecordings.get(recordingId) ?? await loadRecording(recordingId);
+        if (audio) await saveRecording(audioKey(recordingId, userId), audio);
+      }
+      session.projects.push(idea);
+      persist(idea);
+    }
+    openProject(imports[0]);
+    notify(`${imports.length} idée${imports.length === 1 ? '' : 's'} ajoutée${imports.length === 1 ? '' : 's'} à votre compte.`);
+    void store.flush();
+  } finally {
+    busy = false;
+    applyPendingProjects();
+    render();
+  }
+}
+
+// Push queued writes when the page goes into the background, while the local
+// outbox and microphone chunks already survive an abrupt close.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    rememberView();
+    if (cloud) void cloud.flush();
+  } else if (cloud) {
+    void cloud.refresh();
+  }
+});
+
+restoreView();
+setSaveStatus('local');
 render();
+const accounts = initAccounts({
+  request,
+  onUser: activateAccount,
+  onAdminProject: openAdminProject,
+  onImportLocal: importLocalProjects,
+  canSwitch: () => !recording && !busy,
+});
+void accounts.ready.then(async ({ connected }) => {
+  if (connected) return;
+  const cached = loadPreference('last-account');
+  if (cached?.id && !recording && !busy) await activateAccount(cached, true);
+  else await restoreDrafts();
+});
