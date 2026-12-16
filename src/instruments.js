@@ -49,11 +49,13 @@ const profiles = {
   },
   clap: {
     defaultPitch: 39,
+    percussion: true,
     noise: { type: 'bandpass', frequency: 1540, q: 0.75, gain: 0.86, bursts: [0, 0.012, 0.024, 0.037] },
     attack: 0.002, decay: 0.13, sustain: 0.001, release: 0.04, level: 0.77, preview: 0.21, maximum: 0.31,
   },
   snare: {
     defaultPitch: 38,
+    percussion: true,
     tones: [
       { type: 'triangle', gain: 0.45, transpose: 17, sweep: 4, sweepTime: 0.033, decay: 0.09 },
     ],
@@ -62,6 +64,7 @@ const profiles = {
   },
   kick: {
     defaultPitch: 36,
+    percussion: true,
     tones: [
       { type: 'sine', gain: 1, transpose: -4, sweep: 25, sweepTime: 0.062 },
       { type: 'triangle', gain: 0.18, transpose: 8, sweep: 19, sweepTime: 0.034, decay: 0.035 },
@@ -108,7 +111,7 @@ function endingPitch(note) {
   return note.pitch + endingBend
 }
 
-function bendCurve(note, glideFrom, glideTime, elapsed, length) {
+function bendCurve(note, glideFrom, glideTime, elapsed, length, bendLimit = 48) {
   const bends = new Map([[0, 0]])
   for (const bend of note.bends ?? []) {
     const semitones = bendSemitones(note, bend)
@@ -130,8 +133,100 @@ function bendCurve(note, glideFrom, glideTime, elapsed, length) {
     const progress = rightTime > leftTime ? (time - leftTime) / (rightTime - leftTime) : 0
     const bend = leftValue + (rightValue - leftValue) * progress
     const glide = glideDistance * Math.max(0, 1 - time / glideTime)
-    return { time: time - elapsed, cents: clamp(bend + glide, -48, 48) * 100 }
+    return { time: time - elapsed, cents: clamp(bend + glide, -bendLimit, bendLimit) * 100 }
   })
+}
+
+const overlapThreshold = 0.000001
+const noteEnd = (note) => note.start + note.duration
+
+function canPlayLegato(notes) {
+  if (notes.length < 2) return false
+  return notes.slice(1).every((note, index) => {
+    const previous = notes[index]
+    const earlier = notes[index - 1]
+    return note.legato === true
+      && note.start - previous.start > overlapThreshold
+      && noteEnd(note) - noteEnd(previous) > overlapThreshold
+      && (!earlier || noteEnd(earlier) <= note.start + overlapThreshold)
+  })
+}
+
+function makeLegatoPhrase(notes, glideTime) {
+  const first = notes[0]
+  const duration = noteEnd(notes.at(-1)) - first.start
+  const bends = []
+  const velocities = []
+  let previousPitch
+  for (const [index, note] of notes.entries()) {
+    const start = note.start - first.start
+    const end = notes[index + 1] ? notes[index + 1].start - first.start : duration
+    const length = end - start
+    const curve = bendCurve(note, previousPitch, glideTime, 0, length, Infinity)
+    for (const point of curve) {
+      bends.push({
+        time: point.time === length ? end : start + point.time,
+        semitones: note.pitch - first.pitch + point.cents / 100,
+      })
+    }
+    previousPitch = note.pitch + curve.at(-1).cents / 100
+    velocities.push({ time: start, velocity: note.velocity })
+  }
+  return { pitch: first.pitch, start: first.start, duration, bends, velocities }
+}
+
+function joinLegatoNotes(notes, glideTime) {
+  const phrases = []
+  let group = []
+  let end = -Infinity
+
+  function finishGroup() {
+    // An equal onset, a nested note, or three simultaneous notes can be a chord.
+    if (canPlayLegato(group)) phrases.push(makeLegatoPhrase(group, glideTime))
+    else for (const note of group) phrases.push(note)
+  }
+
+  for (const note of notes) {
+    if (note.start >= end - overlapThreshold) {
+      finishGroup()
+      group = []
+      end = -Infinity
+    }
+    group.push(note)
+    end = Math.max(end, noteEnd(note))
+  }
+  finishGroup()
+  return phrases
+}
+
+function velocityGain(velocity) {
+  return clamp((velocity ?? 100) / 127, 0, 1) ** 0.75
+}
+
+function applyVelocity(parameter, note, level, when, elapsed, length) {
+  if (!note.velocities) {
+    parameter.value = level * velocityGain(note.velocity)
+    return
+  }
+
+  const points = [{ time: 0, gain: velocityGain(note.velocities[0].velocity) }]
+  for (let index = 1; index < note.velocities.length; index += 1) {
+    const { time, velocity } = note.velocities[index]
+    const nextTime = note.velocities[index + 1]?.time ?? note.duration
+    const lastGain = points.at(-1).gain
+    points.push({ time, gain: lastGain }, { time: time + Math.min(0.035, nextTime - time), gain: velocityGain(velocity) })
+  }
+
+  let index = 0
+  while (index + 1 < points.length && points[index + 1].time <= elapsed) index += 1
+  const before = points[index]
+  const after = points[index + 1]
+  const startGain = after ? before.gain + (after.gain - before.gain) * (elapsed - before.time) / (after.time - before.time) : before.gain
+  parameter.setValueAtTime(level * startGain, when)
+  for (const { time, gain } of points.slice(index + 1)) {
+    if (time > elapsed + length) break
+    parameter.linearRampToValueAtTime(level * gain, when + time - elapsed)
+  }
 }
 
 function applyDetune(parameter, curve, when, detune = 0) {
@@ -214,8 +309,7 @@ function createVoice(context, master, noiseBuffer, instrument, note, timing) {
     destination = destination.connect(shaper)
   }
   destination.connect(envelope).connect(output).connect(master)
-  const velocity = clamp((note.velocity ?? 100) / 127, 0, 1)
-  output.gain.value = profile.level * volume * velocity ** 0.75
+  applyVelocity(output.gain, note, profile.level * volume, when, elapsed, length)
 
   const attackAt = when + Math.min(length * 0.45, profile.attack)
   const releaseAt = when + length
@@ -227,7 +321,7 @@ function createVoice(context, master, noiseBuffer, instrument, note, timing) {
   envelope.gain.setValueAtTime(profile.sustain, releaseAt)
   envelope.gain.exponentialRampToValueAtTime(floor, end)
 
-  const curve = bendCurve(note, glideFrom, glideTime, elapsed, length)
+  const curve = bendCurve(note, glideFrom, glideTime, elapsed, length, note.velocities ? Infinity : 48)
   const sources = (profile.tones ?? []).map((tone) => addTone(context, tone, pitch, curve, when, length, elapsed, input))
   if (profile.noise) sources.push(addNoise(context, noiseBuffer(), profile.noise, pitch, curve, when, length, input))
 
@@ -239,6 +333,10 @@ function createVoice(context, master, noiseBuffer, instrument, note, timing) {
       if (stopped || remaining === 0) return
       stopped = true
       const now = context.currentTime
+      if (note.velocities) {
+        if (output.gain.cancelAndHoldAtTime) output.gain.cancelAndHoldAtTime(now)
+        else output.gain.cancelScheduledValues(now)
+      }
       output.gain.setTargetAtTime(0, now, 0.006)
       for (const source of sources) source.stop(Math.min(end, now + 0.025))
     },
@@ -260,6 +358,80 @@ function createVoice(context, master, noiseBuffer, instrument, note, timing) {
   return voice
 }
 
+function createMaster(context) {
+  const master = context.createDynamicsCompressor()
+  master.threshold.value = -15
+  master.knee.value = 18
+  master.ratio.value = 4
+  master.attack.value = 0.006
+  master.release.value = 0.18
+  master.connect(context.destination)
+  return master
+}
+
+function trackEvents(tracks, offset = 0) {
+  const events = []
+  for (const track of tracks) {
+    const volume = clamp(track.volume ?? 0.85, 0, 1)
+    if (track.muted || volume === 0) continue
+    const notes = (track.notes ?? []).filter((note) => Number.isFinite(note.pitch) && Number.isFinite(note.start)
+      && note.start >= 0 && Number.isFinite(note.duration) && note.duration > 0)
+    notes.sort((first, second) => first.start - second.start)
+    const glideTime = clamp(track.glideTime ?? 0.115, 0.01, 0.6)
+    const phrases = track.autoGlide && !track.percussion && !profiles[track.instrument]?.percussion
+      ? joinLegatoNotes(notes, glideTime)
+      : notes
+    let previous
+    for (const note of phrases) {
+      const legato = previous && note.start - previous.start > 0.015
+        && note.start - noteEnd(previous) < 0.22
+      const glideFrom = track.glide && legato ? endingPitch(previous) : undefined
+      previous = note
+      if (noteEnd(note) > offset) {
+        events.push({ instrument: track.instrument, note: track.glide || note.velocities ? note : { ...note, bends: [] }, glideFrom, glideTime, volume })
+      }
+    }
+  }
+  return events.sort((first, second) => first.note.start - second.note.start)
+}
+
+export async function renderInstrumentMix(tracks, { duration, recordings = [], sampleRate = 44100 } = {}) {
+  const OfflineAudioContext = globalThis.OfflineAudioContext ?? globalThis.webkitOfflineAudioContext
+  if (!OfflineAudioContext) throw new Error('L’export audio n’est pas disponible dans ce navigateur.')
+
+  const events = trackEvents(tracks)
+  const audioClips = recordings.filter((clip) => clip.buffer?.duration > 0 && Number.isFinite(clip.start) && clip.start >= 0)
+    .map((clip) => ({ ...clip, rate: Number.isFinite(clip.rate) && clip.rate > 0 ? clip.rate : 1 }))
+  const instrumentEnd = events.reduce((latest, { note }) => Math.max(latest, noteEnd(note)), 0)
+  const recordingEnd = audioClips.reduce((latest, clip) => Math.max(latest, clip.start + clip.buffer.duration / clip.rate), 0)
+  const length = Number.isFinite(duration) ? Math.max(0, duration) : Math.max(instrumentEnd, recordingEnd)
+  const context = new OfflineAudioContext(2, Math.ceil((length + 0.6) * sampleRate), sampleRate)
+  const master = createMaster(context)
+  let noise
+
+  for (const { instrument, note, glideFrom, glideTime, volume } of events) {
+    const playDuration = Math.min(noteEnd(note), length) - note.start
+    if (playDuration <= 0) continue
+    createVoice(context, master, () => (noise ??= createNoise(context)), instrument, note, {
+      when: note.start, duration: playDuration, elapsed: 0, glideFrom, glideTime, volume,
+    })
+  }
+
+  for (const { buffer, start, rate, volume = 1 } of audioClips) {
+    if (start >= length || volume <= 0) continue
+    const source = context.createBufferSource()
+    const gain = context.createGain()
+    source.buffer = buffer
+    source.playbackRate.value = rate
+    gain.gain.value = clamp(volume, 0, 1)
+    source.connect(gain).connect(master)
+    source.start(start)
+    if (start + buffer.duration / rate > length) source.stop(length)
+  }
+
+  return context.startRendering()
+}
+
 export function createInstrumentEngine() {
   let context
   let master
@@ -275,13 +447,7 @@ export function createInstrumentEngine() {
     const AudioContext = globalThis.AudioContext ?? globalThis.webkitAudioContext
     if (!AudioContext) throw new Error('Le moteur audio n’est pas disponible dans ce navigateur.')
     context = new AudioContext()
-    master = context.createDynamicsCompressor()
-    master.threshold.value = -15
-    master.knee.value = 18
-    master.ratio.value = 4
-    master.attack.value = 0.006
-    master.release.value = 0.18
-    master.connect(context.destination)
+    master = createMaster(context)
     return context
   }
 
@@ -341,28 +507,8 @@ export function createInstrumentEngine() {
     if (request !== playRequest) return null
 
     const from = Math.max(0, offset)
-    const events = []
-    for (const track of tracks) {
-      const volume = clamp(track.volume ?? 0.85, 0, 1)
-      if (track.muted || volume === 0) continue
-      const notes = (track.notes ?? []).filter((note) => Number.isFinite(note.pitch) && Number.isFinite(note.start)
-        && note.start >= 0 && Number.isFinite(note.duration) && note.duration > 0)
-      notes.sort((first, second) => first.start - second.start)
-      let previous
-      for (const note of notes) {
-        const noteEnd = note.start + note.duration
-        const legato = previous && note.start - previous.start > 0.015
-          && note.start - (previous.start + previous.duration) < 0.22
-        const glideFrom = track.glide && legato ? endingPitch(previous) : undefined
-        const glideTime = clamp(track.glideTime ?? 0.115, 0.01, 0.6)
-        previous = note
-        if (noteEnd > from) {
-          events.push({ instrument: track.instrument, note: track.glide ? note : { ...note, bends: [] }, glideFrom, glideTime, volume })
-        }
-      }
-    }
-    events.sort((first, second) => first.note.start - second.note.start)
-    const inferredEnd = events.reduce((latest, { note }) => Math.max(latest, note.start + note.duration), from)
+    const events = trackEvents(tracks, from)
+    const inferredEnd = events.reduce((latest, { note }) => Math.max(latest, noteEnd(note)), from)
     const length = Math.max(0, duration ?? inferredEnd - from)
     const end = from + length
     const startTime = audio.currentTime + 0.035
@@ -383,7 +529,7 @@ export function createInstrumentEngine() {
         const { instrument, note, glideFrom, glideTime, volume } = events[index]
         index += 1
         const start = Math.max(note.start, from, position)
-        const playDuration = Math.min(note.start + note.duration, end) - start
+        const playDuration = Math.min(noteEnd(note), end) - start
         if (playDuration <= 0) continue
         schedule(instrument, note, {
           when: startTime + start - from, duration: playDuration,

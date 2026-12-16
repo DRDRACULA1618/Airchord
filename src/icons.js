@@ -12,6 +12,7 @@ const paths = {
   mic: '<rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 10.5v1a6.5 6.5 0 0 0 13 0v-1M12 18v3m-3 0h6"/>',
   mute: '<path d="M11 5 6 9H3v6h3l5 4zm6 4 5 6m0-6-5 6"/>',
   pause: '<path fill="currentColor" stroke="none" d="M7 5h4v14H7zm6 0h4v14h-4z"/>',
+  piano: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v10m6-10v10M7 20v-5h4v5m2 0v-5h4v5"/>',
   play: '<path fill="currentColor" stroke="none" d="M8 5.5a.7.7 0 0 1 1.1-.6l10 6.5a.7.7 0 0 1 0 1.2l-10 6.5a.7.7 0 0 1-1.1-.6z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   square: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>',

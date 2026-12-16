@@ -7,6 +7,7 @@ const STABLE_FRAMES = 4;
 const MIN_HIT_SPACING = 0.08;
 const TICKS_PER_QUARTER = 480;
 const DRUM_CHANNEL = 9;
+const MAX_BEND_RANGE = 48;
 
 const MIDI_INSTRUMENTS = {
   pad: { program: 89 },
@@ -375,42 +376,184 @@ function usePortamento(track) {
   return Boolean(track.portamento ?? track.glide);
 }
 
-function midiTrack(track, trackIndex, channel, ticksPerSecond) {
+function midiNote(note, drumPitch, toTick) {
+  const startTick = Math.min(toTick(note.start), 0x0ffffffe);
+  const end = note.start + note.duration;
+  const endTick = Math.max(startTick + 1, toTick(end));
+  const bends = [];
+
+  for (const bend of note.bends ?? []) {
+    const semitones = semitonesFor(bend, note);
+    if (!Number.isFinite(bend.time) || !Number.isFinite(semitones)) continue;
+
+    const tick = clamp(toTick(note.start + bend.time), startTick, endTick - 1);
+    bends.push({ tick, semitones });
+  }
+
+  return {
+    pitch: clamp(Math.round(drumPitch ?? note.pitch), 0, 127),
+    velocity: clamp(Math.round(note.velocity ?? 100), 1, 127),
+    start: note.start,
+    end,
+    startTick,
+    endTick,
+    legato: note.legato === true,
+    bends,
+  };
+}
+
+function maximumBend(notes) {
+  let maximum = 0;
+  for (const note of notes) {
+    for (const { semitones } of note.bends) maximum = Math.max(maximum, Math.abs(semitones));
+  }
+  return maximum;
+}
+
+function overlappingNotes(notes) {
+  const sorted = [...notes].sort((a, b) => a.startTick - b.startTick || a.start - b.start);
+  const groups = [];
+  let endTick = -1;
+  let end = -Infinity;
+
+  for (const note of sorted) {
+    if (note.startTick >= endTick && note.start >= end) {
+      groups.push([]);
+      end = note.end;
+      endTick = note.endTick;
+    }
+
+    groups.at(-1).push(note);
+    end = Math.max(end, note.end);
+    endTick = Math.max(endTick, note.endTick);
+  }
+
+  return groups;
+}
+
+function isLegatoChain(notes) {
+  return notes.every((note, index) => {
+    if (index === 0) return true;
+
+    const previous = notes[index - 1];
+    const earlier = notes[index - 2];
+    return note.legato && note.startTick > previous.startTick && note.start < previous.end &&
+      note.end > previous.end &&
+      (!earlier || (note.startTick >= earlier.endTick && note.start >= earlier.end));
+  });
+}
+
+function bendCurve(note) {
+  const bends = new Map([[note.startTick, 0]]);
+  for (const { tick, semitones } of note.bends) bends.set(tick, semitones);
+  const points = [...bends].sort(([a], [b]) => a - b);
+  let index = 0;
+
+  return (tick) => {
+    while (index + 1 < points.length && points[index + 1][0] <= tick) index += 1;
+    const [leftTick, left] = points[index];
+    const [rightTick, right] = points[index + 1] ?? points[index];
+    if (leftTick === rightTick) return left;
+    return left + ((right - left) * (tick - leftTick)) / (rightTick - leftTick);
+  };
+}
+
+function mergeLegatoChain(notes, glideTicks, stepTicks) {
+  const first = notes[0];
+  const endTick = notes.reduce((end, note) => Math.max(end, note.endTick), first.endTick);
+  const bends = [];
+  let outgoingPitch = first.pitch;
+
+  for (const [index, note] of notes.entries()) {
+    const start = note.startTick;
+    const end = notes[index + 1]?.startTick ?? endTick;
+    const slideEnd = index === 0 ? start : Math.min(start + glideTicks, end);
+    const slideDuration = slideEnd - start;
+    const sourcePitch = outgoingPitch;
+    const offsetAt = bendCurve(note);
+    const points = new Set([start, end - 1]);
+
+    if (slideEnd < end) points.add(slideEnd);
+    for (let tick = start + stepTicks; tick < slideEnd; tick += stepTicks) points.add(tick);
+    for (const { tick } of note.bends) {
+      if (tick < end) points.add(tick);
+    }
+
+    const pitchAt = (tick) => {
+      const destination = note.pitch + offsetAt(tick);
+      const progress = slideDuration ? Math.min(1, (tick - start) / slideDuration) : 1;
+      return sourcePitch + (destination - sourcePitch) * progress;
+    };
+
+    for (const tick of [...points].sort((a, b) => a - b)) {
+      const semitones = pitchAt(tick) - first.pitch;
+      if (semitones !== bends.at(-1)?.semitones) bends.push({ tick, semitones });
+    }
+    outgoingPitch = pitchAt(end);
+  }
+
+  return { ...first, endTick, bends, automatic: true };
+}
+
+function autoGlideNotes(notes, glideTime, ticksPerSecond, manualGlide) {
+  const duration = Number.isFinite(glideTime) ? clamp(glideTime, 0.01, 0.6) : 0.115;
+  const glideTicks = Math.max(1, Math.round(duration * ticksPerSecond));
+  const stepTicks = Math.max(1, Math.round(0.012 * ticksPerSecond));
+  const automatic = [];
+
+  for (const group of overlappingNotes(notes)) {
+    if (group.length === 1 && manualGlide) {
+      automatic.push(group[0]);
+      continue;
+    }
+
+    if (group.length > 1 && isLegatoChain(group)) {
+      const sustained = mergeLegatoChain(group, glideTicks, stepTicks);
+      if (maximumBend([sustained]) <= MAX_BEND_RANGE) {
+        automatic.push(sustained);
+        continue;
+      }
+    }
+
+    // Pitch bend affects every sounding note on the MIDI channel.
+    for (const note of group) automatic.push({ ...note, bends: [] });
+  }
+
+  return automatic;
+}
+
+function midiTrack(track, trackIndex, channel, ticksPerSecond, allowAutoGlide) {
   const instrument = midiInstrument(track);
   const isPercussion = isPercussionTrack(track);
+  const glide = !isPercussion && usePortamento(track);
+  const autoGlide = allowAutoGlide && track.autoGlide === true;
+  const toTick = (seconds) => clamp(Math.round(seconds * ticksPerSecond), 0, 0x0fffffff);
   const notes = (track.notes ?? []).filter((note) => (
     Number.isFinite(note.pitch) &&
     Number.isFinite(note.start) &&
     Number.isFinite(note.duration) &&
     note.duration > 0
-  ));
+  )).map((note) => midiNote(note, isPercussion ? instrument.drumPitch : undefined, toTick));
+  const arranged = autoGlide
+    ? autoGlideNotes(notes, track.glideTime, ticksPerSecond, glide)
+    : notes;
   const trackName = new TextEncoder().encode(track.name || `Piste ${trackIndex + 1}`);
   const events = [{ tick: 0, priority: -30, data: [0xff, 0x03, ...variableLength(trackName.length), ...trackName] }];
-  const toTick = (seconds) => clamp(Math.round(seconds * ticksPerSecond), 0, 0x0fffffff);
-  const glide = !isPercussion && usePortamento(track);
-  let largestBend = 0;
+  const largestBend = glide || autoGlide ? maximumBend(arranged) : 0;
+  const channelPortamento = glide && maximumBend(notes) === 0;
 
   if (!isPercussion) {
     const program = clamp(Math.round(track.program ?? instrument.program ?? 0), 0, 127);
     events.push({ tick: 0, priority: -29, data: [0xc0 | channel, program] });
   }
 
-  if (glide) {
-    for (const note of notes) {
-      for (const bend of note.bends ?? []) {
-        const semitones = semitonesFor(bend, note);
-        if (Number.isFinite(semitones)) largestBend = Math.max(largestBend, Math.abs(semitones));
-      }
-    }
-
-    if (largestBend === 0) {
-      const control = 0xb0 | channel;
-      events.push({ tick: 0, priority: -28, data: [control, 5, 30] });
-      events.push({ tick: 0, priority: -27, data: [control, 65, 127] });
-    }
+  const control = 0xb0 | channel;
+  if (channelPortamento) {
+    events.push({ tick: 0, priority: -22, data: [control, 5, 30] });
+    events.push({ tick: 0, priority: -21, data: [control, 65, 127] });
   }
 
-  const bendRange = clamp(Math.ceil(largestBend), 2, 48);
+  const bendRange = clamp(Math.ceil(largestBend), 2, MAX_BEND_RANGE);
 
   if (largestBend > 0) {
     for (const [index, data] of pitchBendRange(channel, bendRange).entries()) {
@@ -418,22 +561,17 @@ function midiTrack(track, trackIndex, channel, ticksPerSecond) {
     }
   }
 
-  for (const note of notes) {
-    const pitch = clamp(Math.round((isPercussion ? instrument.drumPitch : undefined) ?? note.pitch), 0, 127);
-    const velocity = clamp(Math.round(note.velocity ?? 100), 1, 127);
-    const startTick = Math.min(toTick(note.start), 0x0ffffffe);
-    const endTick = Math.max(startTick + 1, toTick(note.start + note.duration));
-
+  for (const { pitch, velocity, startTick, endTick, bends, automatic } of arranged) {
     events.push({ tick: startTick, priority: 0, data: [0x90 | channel, pitch, velocity] });
     events.push({ tick: endTick, priority: -10, data: [0x80 | channel, pitch, 0] });
 
-    if (largestBend === 0 || !note.bends?.length) continue;
+    if (automatic && channelPortamento) {
+      events.push({ tick: startTick, priority: -2, data: [control, 65, 0] });
+      events.push({ tick: endTick, priority: -8, data: [control, 65, 127] });
+    }
 
-    for (const bend of note.bends) {
-      const semitones = semitonesFor(bend, note);
-      if (!Number.isFinite(bend.time) || !Number.isFinite(semitones)) continue;
-
-      const tick = clamp(toTick(note.start + bend.time), startTick, endTick - 1);
+    if (largestBend === 0 || !bends.length) continue;
+    for (const { tick, semitones } of bends) {
       events.push({ tick, priority: -1, data: pitchBend(channel, semitones, bendRange) });
     }
 
@@ -468,9 +606,11 @@ export function createMidiFile(tracks, { tempo = 120 } = {}) {
     ],
   }]);
   const chunks = [header, tempoTrack];
+  const trackChannels = [];
+  const channelUse = new Map();
   let nextMelodicChannel = 0;
 
-  for (const [index, track] of tracks.entries()) {
+  for (const track of tracks) {
     let channel = DRUM_CHANNEL;
 
     if (!isPercussionTrack(track)) {
@@ -479,7 +619,14 @@ export function createMidiFile(tracks, { tempo = 120 } = {}) {
       if (nextMelodicChannel === DRUM_CHANNEL) nextMelodicChannel += 1;
     }
 
-    chunks.push(midiTrack(track, index, channel, ticksPerSecond));
+    trackChannels.push(channel);
+    if (track.notes?.length) channelUse.set(channel, (channelUse.get(channel) ?? 0) + 1);
+  }
+
+  for (const [index, track] of tracks.entries()) {
+    const channel = trackChannels[index];
+    const allowAutoGlide = channel !== DRUM_CHANNEL && channelUse.get(channel) === 1;
+    chunks.push(midiTrack(track, index, channel, ticksPerSecond, allowAutoGlide));
   }
 
   const file = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));

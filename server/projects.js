@@ -41,6 +41,15 @@ function validNote(note) {
     (note.bends == null || (Array.isArray(note.bends) && note.bends.every(validBend)));
 }
 
+function validExpression(expression) {
+  if (!isObject(expression)) return false;
+  const { swing, strum } = expression;
+  return (swing == null || (isObject(swing) && inRange(swing.amount, 50, 75) &&
+    [8, 16, 32].includes(swing.division))) &&
+    (strum == null || (isObject(strum) && inRange(strum.delayMs, 0, 100) &&
+      ['up', 'down'].includes(strum.direction)));
+}
+
 function validClip(clip) {
   return isObject(clip) &&
     validId(clip.id) &&
@@ -48,6 +57,9 @@ function validClip(clip) {
     inRange(clip.start, 0, MAX_BEATS) &&
     inRange(clip.length, Number.MIN_VALUE, MAX_BEATS - clip.start) &&
     (clip.recordingId == null || validId(clip.recordingId)) &&
+    (clip.quantize == null || [4, 8, 16, 32].includes(clip.quantize)) &&
+    (clip.midiEdited == null || typeof clip.midiEdited === 'boolean') &&
+    (clip.expression == null || validExpression(clip.expression)) &&
     (clip.recordedBpm == null || inRange(clip.recordedBpm, 1, 400)) &&
     (clip.waveform == null || (Array.isArray(clip.waveform) &&
       clip.waveform.length <= 4096 && clip.waveform.every((value) => inRange(value, 0, 1)))) &&
@@ -64,6 +76,8 @@ function validTrack(track) {
     isLabel(track.name) &&
     inRange(track.transpose, -127, 127) &&
     (track.glide == null || typeof track.glide === 'boolean') &&
+    (track.autoGlide == null || typeof track.autoGlide === 'boolean') &&
+    (track.quantizeGrid == null || [4, 8, 16, 32].includes(track.quantizeGrid)) &&
     (track.solo == null || typeof track.solo === 'boolean') &&
     (track.muted == null || typeof track.muted === 'boolean') &&
     (track.glideTime == null || inRange(track.glideTime, 0, 1)) &&

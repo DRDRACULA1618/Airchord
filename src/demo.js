@@ -19,7 +19,7 @@ function newId() {
 export function makeTrack(instrument) {
   return {
     id: newId(), instrument, name: trackMeta[instrument].name, clips: [],
-    muted: false, solo: false, glide: false, glideTime: 0.12, transpose: 0, volume: 1,
+    muted: false, solo: false, glide: false, autoGlide: false, glideTime: 0.12, transpose: 0, volume: 1,
   }
 }
 

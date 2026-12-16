@@ -1,6 +1,6 @@
 # Airchord
 
-Airchord est un studio vocal dans le navigateur. Fredonnez une mélodie ou imitez une percussion, arrangez vos prises sur une timeline et exportez vos projets en MIDI.
+Airchord est un studio vocal dans le navigateur. Fredonnez une mélodie ou imitez une percussion, arrangez vos prises sur une timeline et exportez vos projets en MIDI ou en MP3. Sur téléphone, ouvrez directement [Airchord](https://drdracula1618.github.io/Airchord/) dans votre navigateur. Cette version conserve les projets sur l’appareil.
 
 ## Lancer le studio avec les comptes
 
@@ -24,8 +24,14 @@ Ouvrez [Airchord en local](http://localhost:3000). Dans **Connexion**, créez le
 ## Créer, retrouver et partager
 
 - Le bouton du projet ouvre **Mes idées**. Vous pouvez créer autant de sessions distinctes que nécessaire et revenir à chacune.
-- Le bouton **+** ajoute une piste de voix ou un instrument. Placez le curseur sur la timeline, puis utilisez **REC** en face de la piste. Fredonnez une mélodie monophonique ou imitez des frappes sur une piste de percussion. La piste de voix joue la prise originale et conserve aussi les notes MIDI.
-- Le **BPM**, la **transposition** et le **portamento** sont enregistrés avec le projet. Faites glisser les clips sur ordinateur pour modifier l’arrangement. Le bouton **Exporter MIDI** télécharge les notes de la session. L’original audio d’un clip enregistré se télécharge depuis son panneau.
+- Le bouton **+** ajoute une piste de voix ou un instrument. Placez le curseur sur la timeline, puis utilisez **REC** en face de la piste. Fredonnez une mélodie monophonique ou imitez des frappes sur une piste de percussion. La piste de voix conserve la prise originale et ses notes MIDI. La lecture utilise les notes transcrites si vous activez le glide ou la quantisation.
+- Le **BPM** et la **transposition** sont enregistrés avec le projet. Faites glisser les clips sur ordinateur pour les déplacer.
+- Double-cliquez sur un clip ou choisissez **Éditer les notes** pour ouvrir le piano roll. Dessinez des notes sur la grille, déplacez-les, redimensionnez-les ou scindez-les. Alignez une sélection au même départ et placez plusieurs hauteurs au même moment pour former un accord. Le bouton **Clip MIDI** crée un clip vierge sur la piste.
+- Dans le piano roll, **Auto Velocity** varie les accents des notes. Sélectionnez des notes pour traiter cette sélection ou laissez la sélection vide pour traiter le clip. **Auto Strum** espace les attaques d’un accord avec un délai réglable en millisecondes et un sens de jeu. **Swing** règle le balancement des subdivisions, avec 50 % pour un rythme droit. **Auto Swing** propose une valeur adaptée au phrasé, que vous pouvez affiner.
+- **Quantifier** cale le départ des notes sur une grille de 1/4, 1/8, 1/16 ou 1/32. Sélectionnez un clip pour traiter ce clip, ou sélectionnez la piste pour traiter ses clips. Retirez la quantisation avec le bouton × pour retrouver les timings d’origine.
+- **Glide** active le portamento de la piste. **Auto Glide** fait chevaucher les notes voisines d’une phrase monophonique et les joue sur une attaque continue. Il conserve les accords et les pauses marquées. Dans l’export MIDI, ces transitions utilisent le pitch bend.
+- **Exporter** permet de choisir le projet entier ou la piste sélectionnée, puis MIDI, MP3 ou ZIP. Le nom reprend le titre, le BPM et, pour une piste, son nom. Le ZIP regroupe le MP3 et le MIDI lorsque des notes sont disponibles. **Partager le ZIP par e-mail** ouvre le partage de fichiers si le navigateur le permet. Vous pouvez aussi télécharger le ZIP et le joindre dans votre messagerie.
+- L’original audio d’une prise peut être écouté et téléchargé depuis le panneau du clip.
 - Pour ajouter des membres, ouvrez votre profil administrateur et créez un lien dans **Invitations**. Le lien permet aux destinataires de créer leur profil sur votre instance. Il est réutilisable pendant sept jours et vous pouvez le révoquer.
 - Chaque membre voit ses propres projets. L’administrateur ouvre les projets des membres en lecture seule depuis l’onglet **Membres** de son profil. **Importer mes idées locales** permet de copier dans votre compte les projets déjà créés dans ce navigateur à la même adresse.
 
@@ -33,7 +39,7 @@ Les modifications sont enregistrées sur l’appareil dès que vous les validez.
 
 ## Héberger une instance accessible sur téléphone
 
-Votre instance doit servir le site et l’API sur la même adresse HTTPS. Le micro fonctionne sur HTTPS et sur `localhost`. GitHub Pages peut servir la version locale du studio, tandis que les profils et la synchronisation nécessitent le serveur Node.js.
+Votre instance doit servir le site et l’API sur la même adresse HTTPS. Le micro fonctionne sur HTTPS et sur `localhost`. GitHub Pages peut servir le studio en mode navigateur depuis la branche `gh-pages`. Les projets de ce mode sont enregistrés sur l’appareil. Les profils, la vue administrateur et la synchronisation nécessitent le serveur Node.js.
 
 - Sur un hôte Node.js 22.13+, compilez avec `npm ci && npm run build`.
 - Démarrez avec `npm start`. Le serveur utilise le port `3000` ou la variable `PORT` fournie par l’hôte.
@@ -47,3 +53,5 @@ Après le premier chargement du build de production, les navigateurs compatibles
 ## Éditer l’interface
 
 `npm run dev` lance l’interface Vite en mode local. Utilisez `npm run build` puis `npm start` pour essayer les comptes et les invitations.
+
+Les avis des bibliothèques utilisées pour le MP3 et le ZIP sont dans [public/third-party.txt](public/third-party.txt).
