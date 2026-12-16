@@ -9,8 +9,8 @@
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
   <title>Airchord — Studio vocal</title>
-  <script type="module" crossorigin src="./assets/index-BK3k2JvP.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-CwCEDQ_F.css">
+  <script type="module" crossorigin src="./assets/index-DyuhppUw.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-CBA2sr37.css">
 </head>
 <body>
   <header class="site-header">
@@ -110,6 +110,38 @@
   <input id="audio-file" type="file" accept="audio/*,.m4a,.wav,.webm,.mp3,.ogg" hidden>
   <script>
 if ('serviceWorker' in navigator) {
+  let hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) {
+      hadController = true;
+      return;
+    }
+    if (document.getElementById('update-banner')) return;
+    const worker = navigator.serviceWorker.controller;
+    const script = document.querySelector('script[type="module"][src]')?.src;
+    if (!worker || !script || typeof MessageChannel === 'undefined') return;
+    const channel = new MessageChannel();
+    const timeout = setTimeout(() => channel.port1.close(), 3000);
+    channel.port1.onmessage = ({ data }) => {
+      clearTimeout(timeout);
+      channel.port1.close();
+      if (data?.current || document.getElementById('update-banner')) return;
+      const banner = document.createElement('div');
+      banner.id = 'update-banner';
+      banner.className = 'update-banner';
+      banner.setAttribute('role', 'status');
+      const label = document.createElement('span');
+      label.textContent = 'Une nouvelle version d’Airchord est disponible.';
+      const refresh = document.createElement('button');
+      refresh.type = 'button';
+      refresh.className = 'button';
+      refresh.textContent = 'Actualiser';
+      refresh.addEventListener('click', () => location.reload());
+      banner.append(label, refresh);
+      document.body.append(banner);
+    };
+    worker.postMessage({ type: 'AIRCHORD_CHECK_VERSION', script }, [channel.port2]);
+  });
   window.addEventListener('load', () => {
     navigator.serviceWorker.register(new URL('./sw.js', document.baseURI)).catch(error => {
       console.warn('Le mode hors ligne est indisponible.', error);
