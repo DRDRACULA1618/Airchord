@@ -9,8 +9,8 @@
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
   <title>Airchord — Studio vocal</title>
-  <script type="module" crossorigin src="./assets/index-Bc6XSY0A.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-gez5xW3R.css">
+  <script type="module" crossorigin src="./assets/index-CeWGDTmN.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-CHRsuubq.css">
 </head>
 <body>
   <header class="site-header">
@@ -79,11 +79,17 @@
           <button class="icon-button" id="undo-project" type="button" aria-label="Annuler" title="Annuler"><span data-icon="undo"></span></button>
           <button class="icon-button" id="redo-project" type="button" aria-label="Rétablir" title="Rétablir"><span data-icon="redo"></span></button>
         </div>
+        <div class="timeline-edit-controls" role="group" aria-label="Édition de la timeline">
+          <button class="icon-button" id="timeline-move" type="button" aria-label="Déplacer les clips" aria-pressed="true" title="Déplacer les clips"><span data-icon="move"></span></button>
+          <button class="button small-button" id="timeline-select-all" type="button" title="Sélectionner tous les clips de la timeline">Tout sélectionner</button>
+          <span class="timeline-selection-count" id="timeline-selection-count" aria-live="polite"></span>
+        </div>
         <label class="count-in-control">Décompte
           <select id="count-in" aria-label="Décompte avant l’enregistrement">
             <option value="0">Aucun</option><option value="4">4 temps</option><option value="8">8 temps</option>
           </select>
         </label>
+        <button class="button small-button" id="timing-settings" type="button" title="Ajuster le calage des prises">Calage</button>
         <div class="tune-control">
           <span id="tune-track"></span>
           <button class="button small-button" type="button" id="perfect-tune" aria-pressed="false" title="Ajuster les tenues de notes en conservant les glissés">Perfect Tune <span>· Perfect Pitch</span></button>
@@ -119,6 +125,15 @@
       <label for="new-name">Nouvelle idée</label>
       <div><input id="new-name" required maxlength="60" placeholder="Nom de l’idée"><button class="button primary" type="submit"><span data-icon="plus"></span>Créer</button></div>
     </form>
+  </dialog>
+
+  <dialog id="timing-dialog" class="studio-dialog" aria-labelledby="timing-title">
+    <div class="dialog-head"><div><h2 id="timing-title">Calage des prises</h2><p>Si une prise arrive en retard à la réécoute, augmentez sa correction. Une valeur négative la retarde.</p></div><button class="icon-button" data-close aria-label="Fermer"><span data-icon="x"></span></button></div>
+    <div class="timing-options">
+      <label>Prochains enregistrements <span><input id="timing-default" type="number" min="-250" max="500" step="5" inputmode="numeric"> ms</span><small>Réglage conservé sur cet appareil, en plus des délais indiqués par le navigateur.</small></label>
+      <label id="timing-clip-group" hidden><span id="timing-clip-label">Prise sélectionnée</span><span><input id="timing-clip" type="number" min="-250" max="500" step="5" inputmode="numeric"> ms</span><small>La correction s’applique à l’audio et au MIDI. La prise originale reste intacte.</small></label>
+      <p id="timing-clip-empty">Sélectionnez une prise enregistrée pour ajuster son calage.</p>
+    </div>
   </dialog>
 
   <input id="drum-kit-files" type="file" accept="audio/*,.wav,.aif,.aiff,.m4a,.mp3,.flac,.ogg,.opus,.webm,.zip,application/zip" multiple hidden>
