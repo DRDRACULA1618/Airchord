@@ -9,8 +9,8 @@
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
   <title>Airchord — Studio vocal</title>
-  <script type="module" crossorigin src="./assets/index-DyuhppUw.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-CBA2sr37.css">
+  <script type="module" crossorigin src="./assets/index-Bc6XSY0A.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-gez5xW3R.css">
 </head>
 <body>
   <header class="site-header">
@@ -54,7 +54,7 @@
             <label for="bpm">BPM</label>
             <div class="stepper">
               <button aria-label="Baisser le BPM" data-step="bpm" data-delta="-1" title="Baisser le BPM">−</button>
-              <input id="bpm" type="number" min="30" max="300" inputmode="numeric">
+              <input id="bpm" type="number" min="30" max="300" inputmode="numeric" aria-label="Tempo en BPM, ajustable par glissement" title="Faites glisser vers la droite ou le haut pour augmenter le tempo">
               <button aria-label="Augmenter le BPM" data-step="bpm" data-delta="1" title="Augmenter le BPM">+</button>
             </div>
           </div>
@@ -74,6 +74,21 @@
         <button id="record" class="button record-button"><span data-icon="mic"></span><span>Enregistrer</span></button>
       </div>
 
+      <div class="studio-tools">
+        <div class="history-controls" role="group" aria-label="Historique du projet">
+          <button class="icon-button" id="undo-project" type="button" aria-label="Annuler" title="Annuler"><span data-icon="undo"></span></button>
+          <button class="icon-button" id="redo-project" type="button" aria-label="Rétablir" title="Rétablir"><span data-icon="redo"></span></button>
+        </div>
+        <label class="count-in-control">Décompte
+          <select id="count-in" aria-label="Décompte avant l’enregistrement">
+            <option value="0">Aucun</option><option value="4">4 temps</option><option value="8">8 temps</option>
+          </select>
+        </label>
+        <div class="tune-control">
+          <span id="tune-track"></span>
+          <button class="button small-button" type="button" id="perfect-tune" aria-pressed="false" title="Ajuster les tenues de notes en conservant les glissés">Perfect Tune <span>· Perfect Pitch</span></button>
+        </div>
+      </div>
       <div class="timeline-scroll" id="timeline-scroll">
         <div class="timeline" id="timeline"></div>
       </div>
