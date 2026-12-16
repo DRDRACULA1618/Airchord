@@ -341,3 +341,6 @@ kbd { font-size: 10px; font-weight: 600; background: #f0ede4; border: 1px solid 
 @media (max-width: 480px) {
   .admin-view { flex-wrap: wrap; }
 }
+
+.update-banner { position: fixed; z-index: 20; right: 16px; bottom: 16px; display: flex; align-items: center; gap: 12px; max-width: calc(100% - 32px); padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); box-shadow: 0 3px 18px #29231e30; font-size: 12px; font-weight: 650; }
+.update-banner .button { min-height: 34px; flex: 0 0 auto; }

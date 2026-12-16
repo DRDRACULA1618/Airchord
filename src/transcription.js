@@ -534,6 +534,9 @@ function midiTrack(track, trackIndex, channel, ticksPerSecond, allowAutoGlide) {
   const instrument = midiInstrument(track);
   const isPercussion = isPercussionTrack(track);
   const glide = !isPercussion && usePortamento(track);
+  // Pitch bends affect all notes on a MIDI channel, so do not add tuning bends
+  // when another track shares that channel.
+  const perfectTune = !isPercussion && allowAutoGlide && track.perfectTune === true;
   const autoGlide = allowAutoGlide && track.autoGlide === true;
   const toTick = (seconds) => clamp(Math.round(seconds * ticksPerSecond), 0, 0x0fffffff);
   const notes = (track.notes ?? []).filter((note) => (
@@ -542,12 +545,16 @@ function midiTrack(track, trackIndex, channel, ticksPerSecond, allowAutoGlide) {
     Number.isFinite(note.duration) &&
     note.duration > 0
   )).map((note) => midiNote(note, isPercussion ? instrument.drumPitch : undefined, toTick));
-  const arranged = autoGlide
-    ? autoGlideNotes(notes, track.glideTime, ticksPerSecond, glide)
+  let arranged = autoGlide
+    ? autoGlideNotes(notes, track.glideTime, ticksPerSecond, glide || perfectTune)
     : notes;
+  if (perfectTune && !glide && !autoGlide) {
+    arranged = overlappingNotes(arranged).flatMap((group) =>
+      group.length === 1 ? group : group.map((note) => ({ ...note, bends: [] })));
+  }
   const trackName = new TextEncoder().encode(track.name || `Piste ${trackIndex + 1}`);
   const events = [{ tick: 0, priority: -30, data: [0xff, 0x03, ...variableLength(trackName.length), ...trackName] }];
-  const largestBend = glide || autoGlide ? maximumBend(arranged) : 0;
+  const largestBend = glide || autoGlide || perfectTune ? maximumBend(arranged) : 0;
   const channelPortamento = glide && maximumBend(notes) === 0;
 
   if (!isPercussion) {

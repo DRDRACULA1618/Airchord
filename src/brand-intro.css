@@ -50,7 +50,3 @@
   opacity: 0;
   filter: drop-shadow(0 9px 15px #a8482829);
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .brand-intro { display: none; }
-}

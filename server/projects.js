@@ -79,6 +79,7 @@ function validTrack(track) {
     (track.instrument !== 'drum-sample' || isDrumPitch(track.drumPitch)) &&
     (track.glide == null || typeof track.glide === 'boolean') &&
     (track.playMidi == null || typeof track.playMidi === 'boolean') &&
+    (track.perfectTune == null || typeof track.perfectTune === 'boolean') &&
     (track.autoGlide == null || typeof track.autoGlide === 'boolean') &&
     (track.quantizeGrid == null || [4, 8, 16, 32].includes(track.quantizeGrid)) &&
     (track.solo == null || typeof track.solo === 'boolean') &&

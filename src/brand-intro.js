@@ -1,18 +1,10 @@
 import './brand-intro.css';
 
-const visitKey = 'airchord.brand-intro';
 let initialized = false;
 
 export function animateBrandIntro() {
-  if (initialized || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ||
-    !globalThis.Element?.prototype.animate) return;
+  if (initialized) return;
   initialized = true;
-  try {
-    if (sessionStorage.getItem(visitKey)) return;
-    sessionStorage.setItem(visitKey, '1');
-  } catch {
-    // The animation can still play once when browser storage is unavailable.
-  }
 
   const overlay = document.createElement('div');
   overlay.className = 'brand-intro';
@@ -27,6 +19,14 @@ export function animateBrandIntro() {
   const mark = overlay.querySelector('.brand-intro__mark');
   mark.src = document.querySelector('link[rel~="icon"]')?.href ?? new URL('favicon.svg', document.baseURI).href;
   document.body.append(overlay);
+
+  if (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ||
+      !globalThis.Element?.prototype.animate) {
+    word.hidden = true;
+    mark.style.opacity = '1';
+    setTimeout(() => overlay.remove(), 900);
+    return;
+  }
 
   const pairs = [...word.querySelectorAll('.brand-intro__pair')];
   const initials = pairs.map((pair) => pair.querySelector('.brand-intro__initial'));
@@ -69,5 +69,5 @@ export function animateBrandIntro() {
   });
   const remove = () => overlay.remove();
   const timeout = setTimeout(remove, 1800);
-  fade.finished.then(remove, remove).finally(() => clearTimeout(timeout));
+  if (fade.finished) fade.finished.then(remove, remove).finally(() => clearTimeout(timeout));
 }

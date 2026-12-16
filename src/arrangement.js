@@ -1,5 +1,6 @@
 import { trackMeta } from './demo.js';
 import { applyTimingExpression } from './expression.js';
+import { tuneNote } from './perfect-tune.js';
 
 export const QUANTIZE_DIVISIONS = Object.freeze([4, 8, 16, 32]);
 
@@ -74,8 +75,11 @@ export function arrangeClip(clip, track, { bpm = 96 } = {}) {
   const step = QUANTIZE_DIVISIONS.includes(clip.quantize) ? 4 / clip.quantize : undefined;
   const autoGlide = track.autoGlide && !trackMeta[track.instrument]?.drum && !track.percussion;
   const entries = clip.notes.map((source) => {
-    const note = step ? quantizedNote(source, clip, step) : { ...source };
+    let note = step ? quantizedNote(source, clip, step) : { ...source };
     if (source.bends) note.bends = source.bends.map((bend) => ({ ...bend }));
+    if (track.perfectTune && !trackMeta[track.instrument]?.drum && !track.percussion) {
+      note = tuneNote(note);
+    }
     return { source, note };
   });
 

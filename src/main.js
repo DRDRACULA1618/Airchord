@@ -46,9 +46,10 @@ let cursor = 0;
 let playback;
 let startingPlayback = false;
 let clickMode;
-const savedTransport = loadPreference('transport');
-let metronomeEnabled = savedTransport?.metronome === true;
-let loopEnabled = savedTransport?.loop === true;
+// The current transport defaults to a four-beat loop with an audible count.
+const savedTransport = loadPreference('transport.v2');
+let metronomeEnabled = savedTransport?.metronome !== false;
+let loopEnabled = savedTransport?.loop !== false;
 let playbackRequest = 0;
 let recording;
 let busy = false;
@@ -151,7 +152,7 @@ const trackType = (track) => {
 
 function clipVisual(clip, track) {
   const notes = arrangeClip(clip, track, { bpm: project.bpm });
-  if (clip.waveform?.length && !clip.midiEdited && (!notes.length || !(clip.quantize || clip.expression || track.autoGlide))) {
+  if (clip.waveform?.length && !clip.midiEdited && (!notes.length || !(clip.quantize || clip.expression || track.autoGlide || track.perfectTune))) {
     return `<span class="clip-wave">${clip.waveform.map((value) => `<i style="height:${4 + value * 22}px"></i>`).join('')}</span>`;
   }
   const pitches = notes.map((note) => note.pitch);
@@ -214,6 +215,7 @@ function renderInspector() {
       ${meta.drum ? '' : `<div class="glide-buttons" aria-label="Glissé des notes">
         <button type="button" class="button small-button" id="glide" aria-pressed="${track.glide}" title="Glisser de hauteur entre les notes proches" ${disabled}>Glide</button>
         <button type="button" class="button small-button" id="auto-glide" aria-pressed="${Boolean(track.autoGlide)}" title="Chevaucher les notes voisines pour jouer les phrases en legato" ${disabled}>Auto Glide</button>
+        <button type="button" class="button small-button" id="perfect-tune" aria-pressed="${Boolean(track.perfectTune)}" title="Ajuster les tenues de notes en conservant les glissés" ${disabled}>Perfect Tune</button>
       </div>`}
       ${(track.glide || track.autoGlide) && !meta.drum ? `<label class="glide-time" title="Durée du glide"><input id="glide-time" ${disabled} aria-label="Durée du glide" type="range" min="0.02" max="0.5" step="0.01" value="${track.glideTime}"><output for="glide-time">${Math.round(track.glideTime * 1000)} ms</output></label>` : ''}
       <div class="quantize-controls">
@@ -274,7 +276,7 @@ function updateTransportModes() {
 }
 
 function saveTransportModes() {
-  savePreference('transport', { metronome: metronomeEnabled, loop: loopEnabled });
+  savePreference('transport.v2', { metronome: metronomeEnabled, loop: loopEnabled });
   updateTransportModes();
 }
 
@@ -399,7 +401,7 @@ async function getVoiceAudio(clip, context, projectId) {
 
 function usesOriginalAudio(track, clip) {
   return clip.recordingId && !clip.midiEdited && (!clip.notes.length ||
-    (track.instrument === 'voice' && !track.playMidi && !clip.quantize && !clip.expression && !track.glide && !track.autoGlide));
+    (track.instrument === 'voice' && !track.playMidi && !clip.quantize && !clip.expression && !track.glide && !track.autoGlide && !track.perfectTune));
 }
 
 async function loadOriginalAudio(tracks, context, { projectId = project.id, fromBeat = 0, toBeat = Infinity, midiClipId } = {}) {
@@ -501,7 +503,7 @@ async function togglePlayback() {
     notify('Enregistrez ou importez une prise pour lancer la lecture.');
     return;
   }
-  const toBeat = loopEnabled ? Math.max(4, Math.ceil(contentEnd / 4) * 4) : contentEnd || 4;
+  const toBeat = Math.max(4, loopEnabled ? Math.ceil(contentEnd / 4) * 4 : contentEnd);
   if (cursor >= toBeat) cursor = 0;
   stopPlayback();
   const request = playbackRequest;
@@ -1000,7 +1002,7 @@ function editNotes(track, clip) {
   select(track.id, clip.id);
   const ordered = orderedClips(track);
   const index = ordered.findIndex(({ id }) => id === clip.id);
-  const notes = arrangeClip({ ...clip, expression: undefined }, { ...track, autoGlide: false }, { bpm: project.bpm });
+  const notes = arrangeClip({ ...clip, expression: undefined }, { ...track, autoGlide: false, perfectTune: false }, { bpm: project.bpm });
   editingClip = { projectId: project.id, trackId: track.id, clipId: clip.id, noteState: JSON.stringify(notes) };
   pianoRoll.open({
     clipId: clip.id, clipName: clip.name, trackName: track.name, clipStart: clip.start,
@@ -1364,12 +1366,16 @@ $('inspector').addEventListener('click', (event) => {
   if (event.target.closest('[data-edit-drums]')) editDrums(track, track.clips.find(({ id }) => id === selectedClipId));
   if (adminView) return;
   if (event.target.closest('[data-new-midi]')) makeMidiClip(track);
-  if (event.target.closest('#glide, #auto-glide')) {
-    const setting = event.target.closest('button').id === 'glide' ? 'glide' : 'autoGlide';
+  if (event.target.closest('#glide, #auto-glide, #perfect-tune')) {
+    const settings = { glide: 'glide', 'auto-glide': 'autoGlide', 'perfect-tune': 'perfectTune' };
+    const setting = settings[event.target.closest('button').id];
     track[setting] = !track[setting];
     stopPlayback();
     persist();
     render();
+    if (setting === 'perfectTune' && track.perfectTune && !track.clips.some((clip) => clip.notes.length)) {
+      notify('Perfect Tune corrigera les notes MIDI dès qu’une mélodie sera détectée.');
+    }
   }
   if (event.target.closest('[data-quantize], [data-clear-quantize]')) {
     const clear = Boolean(event.target.closest('[data-clear-quantize]'));

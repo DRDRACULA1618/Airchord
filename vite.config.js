@@ -5,6 +5,38 @@ import { defineConfig } from 'vite';
 
 const registrationScript = `
 if ('serviceWorker' in navigator) {
+  let hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) {
+      hadController = true;
+      return;
+    }
+    if (document.getElementById('update-banner')) return;
+    const worker = navigator.serviceWorker.controller;
+    const script = document.querySelector('script[type="module"][src]')?.src;
+    if (!worker || !script || typeof MessageChannel === 'undefined') return;
+    const channel = new MessageChannel();
+    const timeout = setTimeout(() => channel.port1.close(), 3000);
+    channel.port1.onmessage = ({ data }) => {
+      clearTimeout(timeout);
+      channel.port1.close();
+      if (data?.current || document.getElementById('update-banner')) return;
+      const banner = document.createElement('div');
+      banner.id = 'update-banner';
+      banner.className = 'update-banner';
+      banner.setAttribute('role', 'status');
+      const label = document.createElement('span');
+      label.textContent = 'Une nouvelle version d’Airchord est disponible.';
+      const refresh = document.createElement('button');
+      refresh.type = 'button';
+      refresh.className = 'button';
+      refresh.textContent = 'Actualiser';
+      refresh.addEventListener('click', () => location.reload());
+      banner.append(label, refresh);
+      document.body.append(banner);
+    };
+    worker.postMessage({ type: 'AIRCHORD_CHECK_VERSION', script }, [channel.port2]);
+  });
   window.addEventListener('load', () => {
     navigator.serviceWorker.register(new URL('./sw.js', document.baseURI)).catch(error => {
       console.warn('Le mode hors ligne est indisponible.', error);

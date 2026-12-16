@@ -442,7 +442,7 @@ function trackEvents(tracks, { offset = 0, duration } = {}) {
       previous = note
       const eventEnd = oneShot ? noteEnd(note) : Math.min(timelineEnd, noteEnd(note))
       if (eventEnd <= offset) continue
-      events.push({ instrument, note: glide || note.velocities ? note : { ...note, bends: [] }, end: eventEnd, sampleBuffer, glideFrom, glideTime, volume })
+      events.push({ instrument, note: glide || track.perfectTune || note.velocities ? note : { ...note, bends: [] }, end: eventEnd, sampleBuffer, glideFrom, glideTime, volume })
       end = Math.max(end, eventEnd)
     }
   }
@@ -560,31 +560,57 @@ export function createInstrumentEngine() {
   }
 
   function scheduleClick(when, accented) {
-    const oscillator = context.createOscillator()
-    const gain = context.createGain()
-    const end = when + (accented ? 0.045 : 0.035)
-    oscillator.type = 'triangle'
-    oscillator.frequency.value = accented ? 1560 : 1040
-    gain.gain.setValueAtTime(floor, when)
-    gain.gain.linearRampToValueAtTime(accented ? 0.28 : 0.19, when + 0.0015)
-    gain.gain.exponentialRampToValueAtTime(floor, end)
-    oscillator.connect(gain).connect(master)
+    // A short filtered noise burst and a low resonant body evoke a rimshot.
+    const end = when + 0.065
+    const noiseSource = context.createBufferSource()
+    const noiseFilter = context.createBiquadFilter()
+    const noiseGain = context.createGain()
+    const body = context.createOscillator()
+    const bodyGain = context.createGain()
+    noise ??= createNoise(context)
+    noiseSource.buffer = noise
+    noiseFilter.type = 'bandpass'
+    noiseFilter.frequency.value = 2100
+    noiseFilter.Q.value = 0.7
+    noiseGain.gain.setValueAtTime(floor, when)
+    noiseGain.gain.linearRampToValueAtTime(accented ? 0.7 : 0.5, when + 0.001)
+    noiseGain.gain.exponentialRampToValueAtTime(floor, when + 0.048)
+    noiseSource.connect(noiseFilter).connect(noiseGain).connect(master)
 
+    body.type = 'sine'
+    body.frequency.setValueAtTime(660, when)
+    body.frequency.exponentialRampToValueAtTime(410, when + 0.035)
+    bodyGain.gain.setValueAtTime(floor, when)
+    bodyGain.gain.linearRampToValueAtTime(accented ? 0.3 : 0.21, when + 0.001)
+    bodyGain.gain.exponentialRampToValueAtTime(floor, end)
+    body.connect(bodyGain).connect(master)
+
+    let remaining = 2
     function stopClick() {
       const now = context.currentTime
-      gain.gain.cancelScheduledValues(now)
-      gain.gain.setTargetAtTime(0, now, 0.003)
-      oscillator.stop(Math.min(end, now < when ? now : now + 0.01))
+      for (const gain of [noiseGain, bodyGain]) {
+        gain.gain.cancelScheduledValues(now)
+        gain.gain.setTargetAtTime(floor, now, 0.003)
+      }
+      const stopAt = Math.min(end, now < when ? now : now + 0.01)
+      noiseSource.stop(stopAt)
+      body.stop(stopAt)
     }
-
     clickVoices.add(stopClick)
-    oscillator.onended = () => {
-      oscillator.disconnect()
-      gain.disconnect()
-      clickVoices.delete(stopClick)
+    for (const source of [noiseSource, body]) {
+      source.onended = () => {
+        source.disconnect()
+        remaining -= 1
+        if (!remaining) {
+          noiseFilter.disconnect()
+          noiseGain.disconnect()
+          bodyGain.disconnect()
+          clickVoices.delete(stopClick)
+        }
+      }
+      source.start(when)
+      source.stop(end)
     }
-    oscillator.start(when)
-    oscillator.stop(end)
   }
 
   function stopMetronome() {
