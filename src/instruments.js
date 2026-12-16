@@ -489,23 +489,46 @@ export function createInstrumentEngine() {
   let master
   let noise
   let playback
+  let metronome
   let playRequest = 0
   let stopRequest = 0
+  let metronomeRequest = 0
+  let recordingMode = false
   const activeVoices = new Set()
+  const clickVoices = new Set()
   const lastPreview = new Map()
+
+  function applyAudioMode() {
+    const session = globalThis.navigator?.audioSession
+    if (!session) return
+    const type = recordingMode ? 'play-and-record' : 'playback'
+    try {
+      if (session.type !== type) session.type = type
+    } catch {
+      // Browsers with limited Audio Session support keep their default route.
+    }
+  }
+
+  function setRecordingMode(active) {
+    recordingMode = Boolean(active)
+    applyAudioMode()
+  }
 
   function getContext() {
     if (context) return context
     const AudioContext = globalThis.AudioContext ?? globalThis.webkitAudioContext
     if (!AudioContext) throw new Error('Le moteur audio n’est pas disponible dans ce navigateur.')
+    applyAudioMode()
     context = new AudioContext()
     master = createMaster(context)
     return context
   }
 
   async function resume() {
+    applyAudioMode()
     const audio = getContext()
     if (audio.state !== 'running') await audio.resume()
+    if (audio.state !== 'running') throw new Error('La sortie audio est suspendue. Touchez Lecture pour la réactiver.')
     return audio
   }
 
@@ -531,8 +554,90 @@ export function createInstrumentEngine() {
     playRequest += 1
     stopRequest += 1
     stopPlayback()
+    stopMetronome()
     for (const voice of activeVoices) voice.stop()
     lastPreview.clear()
+  }
+
+  function scheduleClick(when, accented) {
+    const oscillator = context.createOscillator()
+    const gain = context.createGain()
+    const end = when + (accented ? 0.045 : 0.035)
+    oscillator.type = 'triangle'
+    oscillator.frequency.value = accented ? 1560 : 1040
+    gain.gain.setValueAtTime(floor, when)
+    gain.gain.linearRampToValueAtTime(accented ? 0.28 : 0.19, when + 0.0015)
+    gain.gain.exponentialRampToValueAtTime(floor, end)
+    oscillator.connect(gain).connect(master)
+
+    function stopClick() {
+      const now = context.currentTime
+      gain.gain.cancelScheduledValues(now)
+      gain.gain.setTargetAtTime(0, now, 0.003)
+      oscillator.stop(Math.min(end, now < when ? now : now + 0.01))
+    }
+
+    clickVoices.add(stopClick)
+    oscillator.onended = () => {
+      oscillator.disconnect()
+      gain.disconnect()
+      clickVoices.delete(stopClick)
+    }
+    oscillator.start(when)
+    oscillator.stop(end)
+  }
+
+  function stopMetronome() {
+    metronomeRequest += 1
+    clearInterval(metronome)
+    metronome = undefined
+    for (const stopClick of clickVoices) stopClick()
+    clickVoices.clear()
+  }
+
+  async function startMetronome({ bpm, startTime, offset = 0, duration, beatsPerBar = 4, loopLength } = {}) {
+    if (!Number.isFinite(bpm) || bpm < 1 || bpm > 400) throw new RangeError('Le tempo du métronome est invalide.')
+    stopMetronome()
+    const request = metronomeRequest
+    const audio = await resume()
+    if (request !== metronomeRequest) return
+
+    const start = Number.isFinite(startTime) ? startTime : audio.currentTime + 0.035
+    const from = Number.isFinite(offset) ? Math.max(0, offset) : 0
+    const end = Number.isFinite(duration) ? start + Math.max(0, duration) : Infinity
+    const origin = start - from
+    const step = 60 / bpm
+    const bar = Number.isFinite(beatsPerBar) ? Math.max(1, Math.round(beatsPerBar)) : 4
+    const period = Number.isFinite(loopLength) && loopLength >= 128 / audio.sampleRate ? loopLength : 0
+    const beatsInLoop = period ? Math.max(1, Math.ceil(period / step - 1e-8)) : 0
+    const nextBeat = (position) => Math.ceil(position / step - 1e-8)
+    let next = 0
+
+    function scheduleAhead() {
+      if (request !== metronomeRequest) return
+      const now = audio.currentTime
+      if (now >= end) {
+        clearInterval(metronome)
+        metronome = undefined
+        return
+      }
+      const horizon = Math.min(now + 0.14, end)
+      const position = Math.max(from, now - origin - 0.012)
+      const cycle = period ? Math.floor(position / period) : 0
+      const beat = nextBeat(position - cycle * period)
+      next = Math.max(next, cycle * beatsInLoop + beat)
+      while (true) {
+        const cycleNumber = beatsInLoop ? Math.floor(next / beatsInLoop) : 0
+        const beatNumber = beatsInLoop ? next % beatsInLoop : next
+        const when = origin + cycleNumber * period + beatNumber * step
+        if (when >= horizon) break
+        scheduleClick(Math.max(now, when), beatNumber % bar === 0)
+        next += 1
+      }
+    }
+
+    metronome = setInterval(scheduleAhead, 25)
+    scheduleAhead()
   }
 
   async function preview(instrument, pitch, { duration, velocity = 100, trackId = instrument, glide = false, glideTime = 0.115, volume = 0.85 } = {}) {
@@ -565,46 +670,77 @@ export function createInstrumentEngine() {
     })
   }
 
-  async function play(tracks, { offset = 0, duration, onEnded } = {}) {
+  async function play(tracks, { offset = 0, duration, loop = false, onCycle, onEnded } = {}) {
     const request = ++playRequest
     stopPlayback()
     const audio = await resume()
     if (request !== playRequest) return null
 
     const from = Math.max(0, offset)
-    const { events, end } = trackEvents(tracks, { offset: from, duration })
-    const length = end - from
+    const initialPlan = trackEvents(tracks, { offset: from, duration })
+    const nominalEnd = Number.isFinite(initialPlan.timelineEnd) ? initialPlan.timelineEnd : initialPlan.end
+    const loopLength = loop && nominalEnd > from && nominalEnd >= 128 / audio.sampleRate ? nominalEnd : 0
+    const length = (loopLength || initialPlan.end) - from
     const startTime = audio.currentTime + 0.035
+    const timing = { startTime, duration: length, offset: from }
+    if (loopLength) timing.loopLength = loopLength
+    const loopEvents = loopLength && from > 0 ? trackEvents(tracks, { duration: loopLength }).events : initialPlan.events
     const session = { voices: new Set(), timer: null }
     playback = session
-    let index = 0
+    let cycle = { ...timing, number: 0, events: initialPlan.events, index: 0, announced: false }
+
+    function makeCycle(number) {
+      return {
+        number, startTime: startTime + length + (number - 1) * loopLength, offset: 0, duration: loopLength,
+        events: loopEvents, index: 0, announced: false,
+      }
+    }
 
     function scheduleAhead() {
-      const position = from + audio.currentTime - startTime
-      if (position >= end) {
+      if (playback !== session) return
+      const now = audio.currentTime
+      const firstEnd = startTime + length
+      if (!loopLength && now >= firstEnd) {
         clearInterval(session.timer)
         playback = undefined
         onEnded?.()
         return
       }
-      const horizon = Math.min(position + 0.16, end)
-      while (index < events.length && events[index].note.start < horizon) {
-        const { instrument, note, end: eventEnd, sampleBuffer, glideFrom, glideTime, volume } = events[index]
-        index += 1
-        const start = Math.max(note.start, from, position)
-        const playDuration = eventEnd - start
-        if (playDuration <= 0) continue
-        schedule(instrument, note, {
-          when: startTime + start - from, duration: playDuration,
-          elapsed: start - note.start, sampleBuffer, glideFrom, glideTime, volume,
-        }, session.voices)
+      if (loopLength && now >= firstEnd) {
+        const current = 1 + Math.floor((now - firstEnd) / loopLength)
+        if (cycle.number < current) cycle = makeCycle(current)
+      }
+
+      const horizon = now + (loopLength ? clamp(loopLength * 4, 0.06, 0.16) : 0.16)
+      while (cycle.startTime < horizon) {
+        const { offset, startTime, duration, events } = cycle
+        if (!cycle.announced) {
+          cycle.announced = true
+          onCycle?.({ startTime, offset, duration: loopLength ? duration : nominalEnd - offset })
+          if (playback !== session) return
+        }
+        const position = offset + now - startTime
+        const limit = offset + Math.min(horizon - startTime, duration)
+        while (cycle.index < events.length && events[cycle.index].note.start < limit) {
+          const { instrument, note, end: eventEnd, sampleBuffer, glideFrom, glideTime, volume } = events[cycle.index]
+          cycle.index += 1
+          const start = Math.max(note.start, offset, position)
+          const playDuration = eventEnd - start
+          if (playDuration <= 0) continue
+          schedule(instrument, note, {
+            when: startTime + start - offset, duration: playDuration,
+            elapsed: start - note.start, sampleBuffer, glideFrom, glideTime, volume,
+          }, session.voices)
+        }
+        if (!loopLength || startTime + duration >= horizon) break
+        cycle = makeCycle(cycle.number + 1)
       }
     }
 
     session.timer = setInterval(scheduleAhead, 30)
     scheduleAhead()
-    return { startTime, duration: length, offset: from }
+    return request === playRequest ? timing : null
   }
 
-  return { getContext, resume, preview, previewSample, play, stop }
+  return { getContext, resume, setRecordingMode, preview, previewSample, startMetronome, stopMetronome, play, stop }
 }

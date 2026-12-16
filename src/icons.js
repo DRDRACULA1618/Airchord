@@ -9,6 +9,8 @@ const paths = {
   hand: '<path d="M9 12V5a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v7-2a1.5 1.5 0 0 1 3 0v4a7 7 0 0 1-13 4l-4-6a1.5 1.5 0 0 1 2-2z"/>',
   'hard-drive': '<rect x="3" y="8" width="18" height="10" rx="2"/><path d="M3 10 5 5h14l2 5M7 14h.01m4 0h.01"/>',
   layers: '<path d="m12 3 9 5-9 5-9-5zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
+  metronome: '<path d="m9 3-5 17a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1L15 3zM8 17h8m-4 0 4-10"/><circle cx="16" cy="7" r="1"/>',
+  repeat: '<path d="m17 2 4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3"/>',
   mic: '<rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 10.5v1a6.5 6.5 0 0 0 13 0v-1M12 18v3m-3 0h6"/>',
   mute: '<path d="M11 5 6 9H3v6h3l5 4zm6 4 5 6m0-6-5 6"/>',
   pause: '<path fill="currentColor" stroke="none" d="M7 5h4v14H7zm6 0h4v14h-4z"/>',

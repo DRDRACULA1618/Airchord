@@ -1,0 +1,56 @@
+.brand-intro {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  overflow: clip;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  user-select: none;
+  background: radial-gradient(ellipse at center, #fffdf8 0%, #f8f6f0 68%);
+  --intro-size: clamp(36px, 11.8vw, 106px);
+}
+
+.brand-intro__word {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: baseline;
+  perspective: 1050px;
+  transform-style: preserve-3d;
+  font-size: var(--intro-size);
+  font-weight: 820;
+  line-height: 1;
+  letter-spacing: -.055em;
+  white-space: nowrap;
+  color: #302a23;
+}
+
+.brand-intro__pair {
+  display: inline-flex;
+  align-items: baseline;
+  transform-style: preserve-3d;
+}
+
+.brand-intro__initial {
+  color: #28241e;
+}
+
+.brand-intro__fold {
+  display: inline-block;
+  transform-origin: left center;
+  backface-visibility: hidden;
+}
+
+.brand-intro__mark {
+  grid-area: 1 / 1;
+  display: block;
+  width: clamp(78px, 16vw, 144px);
+  height: auto;
+  aspect-ratio: 1;
+  opacity: 0;
+  filter: drop-shadow(0 9px 15px #a8482829);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brand-intro { display: none; }
+}

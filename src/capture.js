@@ -25,6 +25,15 @@ function stopTracks(stream) {
   stream?.getTracks().forEach((track) => track.stop());
 }
 
+function audioConstraints(echoCancellation) {
+  return {
+    channelCount: { ideal: 1 },
+    echoCancellation: { ideal: Boolean(echoCancellation) },
+    noiseSuppression: { ideal: false },
+    autoGainControl: { ideal: false },
+  };
+}
+
 function disconnectWaveform(recording) {
   recording.source?.disconnect();
   recording.analyser?.disconnect();
@@ -63,7 +72,7 @@ export function createVoiceCapture({ audioContext } = {}) {
     stopTracks(recording.stream);
   }
 
-  async function start({ onChunk } = {}) {
+  async function start({ onChunk, echoCancellation = false } = {}) {
     if (disposed) throw new Error('Le microphone a été déconnecté.');
     if (starting || (active && active.recorder.state !== 'inactive')) {
       throw new Error('Un enregistrement est déjà en cours.');
@@ -88,19 +97,12 @@ export function createVoiceCapture({ audioContext } = {}) {
         // Recording can continue if previewing the waveform is unavailable.
       }
 
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: { ideal: 1 },
-          echoCancellation: { ideal: false },
-          noiseSuppression: { ideal: false },
-          autoGainControl: { ideal: false },
-        },
-      });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints(echoCancellation) });
       if (disposed) throw new Error('Le microphone a été déconnecté.');
 
       const recorder = makeRecorder(stream);
       const chunks = [];
-      recording = { recorder, stream };
+      recording = { recorder, stream, constraintUpdate: Promise.resolve() };
       recording.outcome = new Promise((resolve) => {
         recorder.addEventListener('dataavailable', ({ data }) => {
           if (!data.size) return;
@@ -148,9 +150,37 @@ export function createVoiceCapture({ audioContext } = {}) {
     }
   }
 
+  function setEchoCancellation(enabled) {
+    const recording = active;
+    const track = recording?.stream.getAudioTracks()[0];
+    if (!track?.applyConstraints) return Promise.resolve(false);
+    const supported = navigator.mediaDevices.getSupportedConstraints?.();
+    if (supported && !supported.echoCancellation) return Promise.resolve(false);
+
+    const requested = Boolean(enabled);
+    const update = recording.constraintUpdate.then(async () => {
+      if (recording !== active || recording.recorder.state === 'inactive' || track.readyState === 'ended') return false;
+      try {
+        await track.applyConstraints({
+          ...track.getConstraints?.(),
+          ...audioConstraints(requested),
+          echoCancellation: { exact: requested },
+        });
+        return recording === active && track.readyState !== 'ended' &&
+          (track.getSettings?.().echoCancellation ?? requested) === requested;
+      } catch {
+        // The existing recording continues if the input device cannot be reconfigured.
+        return false;
+      }
+    });
+    recording.constraintUpdate = update;
+    return update;
+  }
+
   return {
     start,
     stop,
+    setEchoCancellation,
     get recording() {
       return Boolean(active && active.recorder.state !== 'inactive');
     },

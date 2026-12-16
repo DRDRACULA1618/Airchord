@@ -135,6 +135,72 @@
   outline-offset: 3px;
 }
 
+.export-studio-share {
+  margin-top: 15px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.export-studio-share > .button {
+  justify-content: flex-start;
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+}
+
+.export-studio-share > .button svg:last-child {
+  margin-left: auto;
+}
+
+.export-studio-share > .button[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+
+.export-studio-url, .export-studio-destinations {
+  display: grid;
+  gap: 6px;
+}
+
+.export-studio-url {
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin-bottom: 8px;
+}
+
+.export-studio-url input {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 8px;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.export-studio-destinations {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.export-studio-destinations .button {
+  min-height: 38px;
+  padding-inline: 7px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.export-studio-destinations [data-share-studio-native],
+.export-studio-destinations [data-share-destination="instagram"] {
+  grid-column: 1 / -1;
+}
+
+.export-studio-panel .export-studio-status {
+  margin: 8px 0 0;
+}
+
+.export-studio-panel .export-studio-status:empty {
+  margin: 0;
+}
+
 @media (max-width: 380px) {
   .export-actions > .button {
     padding-inline: 7px;
@@ -145,5 +211,9 @@
   .export-actions > .button svg {
     width: 15px;
     height: 15px;
+  }
+
+  .export-studio-share > .button, .export-studio-destinations .button {
+    font-size: 12px;
   }
 }

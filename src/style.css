@@ -114,6 +114,10 @@ button, input { -webkit-tap-highlight-color: transparent; }
 .stepper button:hover { background: #eeebe3; }
 .stepper input { width: 35px; color: var(--ink); font-size: 12px; font-weight: 750; appearance: textfield; }
 .stepper input::-webkit-inner-spin-button, .stepper input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.transport-modes { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; }
+.transport-modes .button { min-height: 37px; padding-inline: 9px; gap: 6px; color: #575247; font-size: 12px; }
+.transport-modes svg { width: 17px; height: 17px; }
+.transport-modes .button[aria-pressed="true"] { color: #7f2915; background: #ffdfd0; border-color: #e4a994; }
 .record-button { margin-left: auto; background: var(--coral); color: #221811; border-color: var(--coral); padding: 0 15px; }
 .record-button:hover, .primary:hover { background: #fa7959; border-color: #fa7959; }
 .record-button.is-recording { color: #fff9f4; background: #b63825; border-color: #b63825; }
@@ -248,6 +252,20 @@ kbd { font-size: 10px; font-weight: 600; background: #f0ede4; border: 1px solid 
   .transport { gap: 13px; }
   .counter { min-width: 72px; }
 }
+@media (min-width: 701px) and (max-width: 980px) {
+  .transport { padding-inline: 12px; gap: 8px; }
+  .transport-settings { gap: 10px; }
+  .transport-setting label span { display: none; }
+  .transport-modes .button { width: 37px; padding: 0; }
+  .transport-modes .button > span:not([data-icon]) { display: none; }
+}
+@media (max-width: 700px) {
+  .transport { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); }
+  .transport-settings { grid-column: 3; }
+  .transport-modes, .record-button { grid-area: 2 / 1 / 3 / -1; }
+  .transport-modes { justify-self: start; }
+  .record-button { justify-self: end; }
+}
 @media (max-width: 640px) {
   :root { --rail: 157px; --row: 54px; --ruler: 39px; --lane-min: 512px; --bar-width: 64px; }
   .header-inner { min-height: 63px; }
@@ -268,7 +286,7 @@ kbd { font-size: 10px; font-weight: 600; background: #f0ede4; border: 1px solid 
   .project-button > span:nth-child(2) { min-width: 0; }
   .project-button > span:last-child { margin-left: 0; }
   .workstation { border-radius: 12px; }
-  .transport { padding: 8px; gap: 7px; flex-wrap: wrap; }
+  .transport { padding: 8px; gap: 7px; }
   .transport-buttons { gap: 4px; }
   .play-button, .stop-button { width: 34px; height: 37px; }
   .counter { min-width: 44px; padding-right: 5px; }
@@ -278,10 +296,9 @@ kbd { font-size: 10px; font-weight: 600; background: #f0ede4; border: 1px solid 
   .transport-setting label span { display: none; }
   .stepper button { min-width: 19px; }
   .stepper input { width: 30px; font-size: 11px; }
-  .record-button { padding: 0 7px; min-height: 37px; gap: 4px; font-size: 12px; }
+  .transport-modes .button { padding-inline: 7px; }
+  .record-button { padding: 0 9px; min-height: 37px; gap: 5px; font-size: 12px; }
   .record-button svg { width: 15px; height: 15px; }
-  .record-button:not(.is-recording) span { display: none; }
-  .record-button:not(.is-recording) { min-width: 35px; }
   .timeline-scroll { max-height: 52vh; }
   .track-label { padding: 0 4px 0 6px; }
   .track-heading { padding-left: 11px; }
@@ -303,6 +320,17 @@ kbd { font-size: 10px; font-weight: 600; background: #f0ede4; border: 1px solid 
   .empty-lane { place-items: center start; padding-left: 12px; }
   .empty-lane .button { font-size: 10px; padding-inline: 4px; gap: 2px; }
   .empty-lane .button svg { width: 13px; }
+}
+@media (max-width: 380px) {
+  .transport-modes .button { width: 37px; padding: 0; }
+  .transport-modes .button > span:not([data-icon]) { display: none; }
+}
+@media (max-width: 360px) {
+  .transport-buttons .icon-button { width: 31px; }
+  .counter { padding-right: 3px; }
+  .counter strong { font-size: 13px; }
+  .stepper button { min-width: 17px; }
+  .stepper input { width: 28px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }

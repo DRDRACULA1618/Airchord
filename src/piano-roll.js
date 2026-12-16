@@ -69,7 +69,7 @@ function moveNote(note, time, pitches) {
   return moved;
 }
 
-export function initPianoRoll({ onChange, onPreview, onClose } = {}) {
+export function initPianoRoll({ onChange, onPreview, onClose, onPlay, onStop, onNavigate } = {}) {
   const dialog = document.createElement('dialog');
   dialog.className = 'studio-dialog piano-roll-dialog';
   dialog.setAttribute('aria-labelledby', 'piano-roll-title');
@@ -87,6 +87,13 @@ export function initPianoRoll({ onChange, onPreview, onClose } = {}) {
       <button type="button" class="button" data-roll-align>Aligner les débuts</button>
       <button type="button" class="button" data-roll-delete>${icon('trash')} Supprimer</button>
       <button type="button" class="button" data-roll-undo>Annuler</button>
+      <button type="button" class="button" data-roll-redo>Rétablir</button>
+    </div>
+    <div class="piano-roll-transport" role="group" aria-label="Lecture et navigation">
+      <button type="button" class="icon-button" data-roll-prev aria-label="Clip précédent" title="Clip précédent">${icon('chevron-down')}</button>
+      <button type="button" class="button" data-roll-play="solo" aria-label="Écouter le clip seul" aria-pressed="false">${icon('play')} Solo</button>
+      <button type="button" class="button" data-roll-play="ensemble" aria-label="Écouter le clip dans le projet" aria-pressed="false">${icon('play')} Ensemble</button>
+      <button type="button" class="icon-button" data-roll-next aria-label="Clip suivant" title="Clip suivant">${icon('chevron-down')}</button>
     </div>
   </div>
   <div class="piano-roll-expression">
@@ -144,6 +151,13 @@ export function initPianoRoll({ onChange, onPreview, onClose } = {}) {
   const align = select('[data-roll-align]');
   const remove = select('[data-roll-delete]');
   const undoButton = select('[data-roll-undo]');
+  const redoButton = select('[data-roll-redo]');
+  const playButtons = [...dialog.querySelectorAll('[data-roll-play]')];
+  const previousButton = select('[data-roll-prev]');
+  const nextButton = select('[data-roll-next]');
+  for (const button of playButtons) button.hidden = !onPlay;
+  previousButton.hidden = nextButton.hidden = !onNavigate;
+  select('.piano-roll-transport').hidden = !(onPlay || onNavigate);
   const readout = select('.piano-roll-readout');
   const expressionPanel = select('.piano-roll-expression-panel');
   const expressionButtons = [...dialog.querySelectorAll('[data-roll-expression]')];
@@ -162,6 +176,7 @@ export function initPianoRoll({ onChange, onPreview, onClose } = {}) {
   const gridHeight = (maxPitch + 1) * rowHeight;
   let state;
   let gesture;
+  let preview;
   let nextId = 0;
   let keyboardKey = 60;
 
@@ -225,6 +240,8 @@ export function initPianoRoll({ onChange, onPreview, onClose } = {}) {
     align.disabled = state.readOnly || count < 2;
     remove.disabled = state.readOnly || count === 0;
     undoButton.disabled = state.readOnly || !state.history.length;
+    redoButton.disabled = state.readOnly || !state.redo.length;
+    updatePreview();
     updateExpression();
   }
 
@@ -384,22 +401,75 @@ export function initPianoRoll({ onChange, onPreview, onClose } = {}) {
     return { entries: state.entries, selected: new Set(state.selected), expression: state.expression };
   }
 
+  function updatePreview() {
+    for (const button of playButtons) {
+      const solo = button.dataset.rollPlay === 'solo';
+      const playing = preview?.scope === button.dataset.rollPlay;
+      button.disabled = solo && !playing && !state.entries.length;
+      if (button.getAttribute('aria-pressed') === String(playing)) continue;
+      button.setAttribute('aria-pressed', String(playing));
+      button.setAttribute('aria-label', playing ? 'Arrêter la lecture' : solo ? 'Écouter le clip seul' : 'Écouter le clip dans le projet');
+      button.innerHTML = `${icon(playing ? 'square' : 'play')} ${solo ? 'Solo' : 'Ensemble'}`;
+    }
+  }
+
+  function stopClip(inform = true) {
+    if (!preview) return;
+    clearTimeout(preview.timer);
+    preview = undefined;
+    updatePreview();
+    if (inform) onStop?.();
+  }
+
+  async function toggleClip(scope) {
+    if (preview?.scope === scope) {
+      stopClip();
+      return;
+    }
+    if (!onPlay || gesture || (scope === 'solo' && !state.entries.length)) return;
+    stopClip();
+    const session = { scope };
+    preview = session;
+    updatePreview();
+    try {
+      const result = await onPlay({ ...clipData(), scope });
+      if (preview !== session) return;
+      if (!Number.isFinite(result?.duration) || result.duration <= 0) {
+        stopClip(false);
+        return;
+      }
+      session.timer = setTimeout(() => { if (preview === session) stopClip(false); }, result.duration * 1000 + 40);
+    } catch (error) {
+      if (preview !== session) return;
+      stopClip(false);
+      updateStatus(error.message || 'Impossible de lire ce clip MIDI.');
+    }
+  }
+
   function emit(previous) {
+    stopClip();
     state.history.push(previous);
     if (state.history.length > 40) state.history.shift();
+    state.redo = [];
     paint();
     updateStatus();
     change();
   }
 
-  function change() {
+  function clipData() {
     const expression = Object.keys(state.expression).length ? copyExpression(state.expression) : undefined;
-    onChange?.({ clipId: state.id, length: state.length, notes: state.entries.map(({ note }) => copyNote(note)), expression });
+    return { clipId: state.id, length: state.length, notes: state.entries.map(({ note }) => copyNote(note)), expression };
   }
 
-  function undo() {
-    const previous = state.history.pop();
+  function change() {
+    onChange?.(clipData());
+  }
+
+  function restore(from, to) {
+    const previous = from.pop();
     if (!previous || state.readOnly) return;
+    stopClip();
+    to.push(snapshot());
     state.entries = previous.entries;
     state.selected = previous.selected;
     state.expression = previous.expression;
@@ -520,6 +590,7 @@ export function initPianoRoll({ onChange, onPreview, onClose } = {}) {
       }
       kind = resize ? 'resize' : 'move';
     } else {
+      stopClip();
       note = startNote(coordinate.time, coordinate.pitch);
       state.entries = [...state.entries, note];
       if (!additive) state.selected.clear();
@@ -539,6 +610,7 @@ export function initPianoRoll({ onChange, onPreview, onClose } = {}) {
     if (!gesture || event.pointerId !== gesture.pointer) return;
     const { kind, note: entry, previous, coordinate, x, y } = gesture;
     if (!gesture.moved && Math.max(Math.abs(event.clientX - x), Math.abs(event.clientY - y)) < 4) return;
+    if (!gesture.moved) stopClip();
     gesture.moved = true;
     const at = point(event);
     const note = entry.note;
@@ -632,7 +704,16 @@ export function initPianoRoll({ onChange, onPreview, onClose } = {}) {
   });
   align.addEventListener('click', alignNotes);
   remove.addEventListener('click', deleteNotes);
-  undoButton.addEventListener('click', undo);
+  undoButton.addEventListener('click', () => restore(state.history, state.redo));
+  redoButton.addEventListener('click', () => restore(state.redo, state.history));
+  for (const button of playButtons) button.addEventListener('click', () => { void toggleClip(button.dataset.rollPlay); });
+  for (const [button, direction] of [[previousButton, -1], [nextButton, 1]]) {
+    button.addEventListener('click', () => {
+      if (!onNavigate || gesture) return;
+      stopClip();
+      onNavigate(direction);
+    });
+  }
   for (const button of expressionButtons) button.addEventListener('click', () => {
     const kind = button.dataset.rollExpression;
     state.expressionPanel = state.expressionPanel === kind ? undefined : kind;
@@ -682,10 +763,12 @@ export function initPianoRoll({ onChange, onPreview, onClose } = {}) {
   dialog.addEventListener('keydown', (event) => {
     if (!state || state.readOnly || gesture) return;
     const { key } = event;
-    if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === 'z') {
+    if ((event.ctrlKey || event.metaKey) && ['z', 'y'].includes(key.toLowerCase())) {
       event.preventDefault();
       event.stopPropagation();
-      undo();
+      const forward = key.toLowerCase() === 'y' || event.shiftKey;
+      if (forward) restore(state.redo, state.history);
+      else restore(state.history, state.redo);
       return;
     }
     if (key === 'Delete' || key === 'Backspace') {
@@ -732,6 +815,7 @@ export function initPianoRoll({ onChange, onPreview, onClose } = {}) {
 
   function close() {
     if (!dialog.open) return;
+    stopClip();
     finish(undefined, true);
     dialog.close();
   }
@@ -739,21 +823,26 @@ export function initPianoRoll({ onChange, onPreview, onClose } = {}) {
   select('[data-roll-close]').addEventListener('click', close);
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
+    stopClip();
     finish(undefined, true);
     onClose?.();
   });
 
-  function open({ clipId, clipName, trackName, clipStart = 0, length, notes = [], grid = 16, readOnly = false, bpm = 96, expression }) {
+  function open({ clipId, clipName, trackName, clipStart = 0, length, notes = [], grid = 16, readOnly = false,
+    bpm = 96, expression, hasPrevious = false, hasNext = false }) {
+    stopClip();
     finish(undefined, true);
     const entries = notes.map((note) => ({ id: ++nextId, note: copyNote(note) }));
     const pitches = notes.map(({ pitch }) => pitch).filter(Number.isFinite).sort((a, b) => a - b);
     const centralPitch = pitches[Math.floor(pitches.length / 2)] ?? 60;
     state = {
       id: clipId, start: clipStart, length: Math.max(epsilon, length || 1), entries,
-      selected: new Set(), history: [], grid: QUANTIZE_DIVISIONS.includes(Number(grid)) ? Number(grid) : 16,
+      selected: new Set(), history: [], redo: [], grid: QUANTIZE_DIVISIONS.includes(Number(grid)) ? Number(grid) : 16,
       tool: 'draw', multiple: false, readOnly, cursor: { time: 0, pitch: centralPitch },
       bpm, expression: copyExpression(expression), expressionPanel: undefined,
     };
+    previousButton.disabled = !hasPrevious;
+    nextButton.disabled = !hasNext;
     select('[data-roll-title]').textContent = [trackName, clipName].filter(Boolean).join(' · ');
     setKeyboardKey(centralPitch);
     cursor.hidden = true;
