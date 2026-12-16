@@ -1,0 +1,182 @@
+const recordingTypes = [
+  'audio/webm;codecs=opus',
+  'audio/mp4',
+  'audio/ogg;codecs=opus',
+];
+
+function newAudioContext() {
+  const AudioContext = globalThis.AudioContext || globalThis.webkitAudioContext;
+  return AudioContext ? new AudioContext() : null;
+}
+
+function makeRecorder(stream) {
+  const type = recordingTypes.find((value) => MediaRecorder.isTypeSupported?.(value));
+  if (type) {
+    try {
+      return new MediaRecorder(stream, { mimeType: type });
+    } catch {
+      // Some browsers can only record with their default settings.
+    }
+  }
+  return new MediaRecorder(stream);
+}
+
+function stopTracks(stream) {
+  stream?.getTracks().forEach((track) => track.stop());
+}
+
+function disconnectWaveform(recording) {
+  recording.source?.disconnect();
+  recording.analyser?.disconnect();
+  recording.silence?.disconnect();
+  recording.analyser = null;
+}
+
+function connectWaveform(recording, context) {
+  if (!context || context.state === 'closed') return;
+
+  try {
+    recording.source = context.createMediaStreamSource(recording.stream);
+    recording.analyser = context.createAnalyser();
+    recording.analyser.fftSize = 512;
+    recording.source.connect(recording.analyser);
+
+    // Keep the graph active without routing the microphone to the speakers.
+    recording.silence = context.createGain();
+    recording.silence.gain.value = 0;
+    recording.analyser.connect(recording.silence);
+    recording.silence.connect(context.destination);
+    recording.samples = new Float32Array(recording.analyser.fftSize);
+  } catch {
+    disconnectWaveform(recording);
+  }
+}
+
+export function createVoiceCapture({ audioContext } = {}) {
+  let active = null;
+  let ownContext = null;
+  let starting = false;
+  let disposed = false;
+
+  function release(recording) {
+    disconnectWaveform(recording);
+    stopTracks(recording.stream);
+  }
+
+  async function start() {
+    if (disposed) throw new Error('Le microphone a été déconnecté.');
+    if (starting || (active && active.recorder.state !== 'inactive')) {
+      throw new Error('Un enregistrement est déjà en cours.');
+    }
+    if (!globalThis.navigator?.mediaDevices?.getUserMedia || !globalThis.MediaRecorder) {
+      throw new Error('Le microphone nécessite une page HTTPS et un navigateur compatible.');
+    }
+
+    starting = true;
+    let stream;
+    let recording;
+    try {
+      let context;
+      try {
+        context = typeof audioContext === 'function' ? audioContext() : audioContext;
+        if (!context) {
+          ownContext ??= newAudioContext();
+          context = ownContext;
+        }
+        if (context?.state === 'suspended') void context.resume().catch(() => {});
+      } catch {
+        // Recording can continue if previewing the waveform is unavailable.
+      }
+
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: { ideal: 1 },
+          echoCancellation: { ideal: false },
+          noiseSuppression: { ideal: false },
+          autoGainControl: { ideal: false },
+        },
+      });
+      if (disposed) throw new Error('Le microphone a été déconnecté.');
+
+      const recorder = makeRecorder(stream);
+      const chunks = [];
+      recording = { recorder, stream };
+      recording.outcome = new Promise((resolve) => {
+        recorder.addEventListener('dataavailable', ({ data }) => {
+          if (data.size) chunks.push(data);
+        });
+        recorder.addEventListener('stop', () => {
+          release(recording);
+          const type = recorder.mimeType || chunks[0]?.type || '';
+          const blob = new Blob(chunks, { type });
+          resolve({ blob });
+        }, { once: true });
+        recorder.addEventListener('error', (event) => {
+          release(recording);
+          resolve({ error: event.error || new Error('Le microphone a interrompu l’enregistrement.') });
+        }, { once: true });
+      });
+
+      recorder.start(250);
+      active = recording;
+      connectWaveform(recording, context);
+    } catch (error) {
+      if (recording) release(recording);
+      else stopTracks(stream);
+      throw error;
+    } finally {
+      starting = false;
+    }
+  }
+
+  async function stop() {
+    const recording = active;
+    if (!recording) throw new Error('Aucun enregistrement en cours.');
+
+    try {
+      if (recording.recorder.state !== 'inactive') recording.recorder.stop();
+      const { blob, error } = await recording.outcome;
+      if (error) throw error;
+      if (!blob.size) throw new Error('Le microphone n’a capté aucun son.');
+      return blob;
+    } finally {
+      release(recording);
+      if (active === recording) active = null;
+    }
+  }
+
+  return {
+    start,
+    stop,
+    get recording() {
+      return Boolean(active && active.recorder.state !== 'inactive');
+    },
+    getWaveform() {
+      if (!active?.analyser) return null;
+      active.analyser.getFloatTimeDomainData(active.samples);
+      return active.samples;
+    },
+    dispose() {
+      disposed = true;
+      if (active) {
+        release(active);
+        active = null;
+      }
+      if (ownContext && ownContext.state !== 'closed') void ownContext.close().catch(() => {});
+    },
+  };
+}
+
+export async function decodeAudio(blob, audioContext) {
+  const context = audioContext || newAudioContext();
+  if (!context) throw new Error('Le navigateur ne peut pas décoder les fichiers audio.');
+
+  try {
+    const bytes = await blob.arrayBuffer();
+    return await new Promise((resolve, reject) => {
+      context.decodeAudioData(bytes, resolve, reject);
+    });
+  } finally {
+    if (!audioContext && context.state !== 'closed') void context.close().catch(() => {});
+  }
+}
