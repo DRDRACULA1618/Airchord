@@ -9,8 +9,8 @@
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
   <title>Airchord — Studio vocal</title>
-  <script type="module" crossorigin src="./assets/index-CkM_Cgq8.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-Cgr2tizH.css">
+  <script type="module" crossorigin src="./assets/index-DU6qAFG7.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-xrDYdZ6P.css">
 </head>
 <body>
   <header class="site-header">
@@ -29,7 +29,10 @@
         <h1 id="studio-title">Studio vocal<span class="title-dot">.</span></h1>
         <p>Fredonnez une idée, retrouvez-la en notes MIDI.</p>
       </div>
-      <button class="button project-button" id="open-projects"><span data-icon="folder"></span><span id="project-name"></span><span data-icon="chevron-down"></span></button>
+      <div class="project-actions">
+        <button class="button kit-upload-button" id="upload-drum-kit" type="button"><span data-icon="upload"></span><span>Upload Drum Kit</span></button>
+        <button class="button project-button" id="open-projects"><span data-icon="folder"></span><span id="project-name"></span><span data-icon="chevron-down"></span></button>
+      </div>
     </section>
 
     <div id="admin-view" class="admin-view" hidden>
@@ -99,6 +102,7 @@
     </form>
   </dialog>
 
+  <input id="drum-kit-files" type="file" accept="audio/*,.wav,.aif,.aiff,.m4a,.mp3,.flac,.ogg,.opus,.webm,.zip,application/zip" multiple hidden>
   <input id="audio-file" type="file" accept="audio/*,.m4a,.wav,.webm,.mp3,.ogg" hidden>
   <script>
 if ('serviceWorker' in navigator) {
