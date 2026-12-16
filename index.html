@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8f6f0">
+  <meta name="description" content="Airchord, un studio de poche pour capturer vos mélodies et les exporter en MIDI.">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <title>Airchord — Studio vocal</title>
+  <script type="module" crossorigin src="./assets/index-CVMGNV3F.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-UFgFEE1O.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand"><img src="./favicon.svg" alt="" width="39" height="39"><span>Airchord<span class="brand-dot">.</span></span></div>
+      <div class="header-actions">
+        <span id="save-status" class="save-status"><i></i> Sauvegarde locale</span>
+        <button class="button export-button" id="export"><span data-icon="download"></span><span>Exporter MIDI</span></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <section class="intro" aria-labelledby="studio-title">
+      <div>
+        <h1 id="studio-title">Studio vocal<span class="title-dot">.</span></h1>
+        <p>Fredonnez une idée, retrouvez-la en notes MIDI.</p>
+      </div>
+      <button class="button project-button" id="open-projects"><span data-icon="folder"></span><span id="project-name"></span><span data-icon="chevron-down"></span></button>
+    </section>
+
+    <div id="admin-view" class="admin-view" hidden>
+      <span id="admin-view-label"></span>
+      <button class="button" id="close-admin-view" type="button">Revenir à mes projets</button>
+    </div>
+    <section class="workstation" aria-label="Séquenceur multipiste">
+      <div class="transport">
+        <div class="transport-buttons">
+          <button id="play" class="icon-button play-button" title="Lecture / pause (Espace)" aria-label="Lire"><span data-icon="play"></span></button>
+          <button id="stop" class="icon-button stop-button" title="Revenir au début" aria-label="Stop"><span data-icon="square"></span></button>
+        </div>
+        <div class="counter" aria-label="Position de lecture">
+          <strong id="beat-counter">1.1.1</strong>
+          <span id="time-counter">00:00</span>
+        </div>
+        <div class="transport-settings">
+          <div class="transport-setting">
+            <label for="bpm">BPM</label>
+            <div class="stepper">
+              <button aria-label="Baisser le BPM" data-step="bpm" data-delta="-1" title="Baisser le BPM">−</button>
+              <input id="bpm" type="number" min="30" max="300" inputmode="numeric">
+              <button aria-label="Augmenter le BPM" data-step="bpm" data-delta="1" title="Augmenter le BPM">+</button>
+            </div>
+          </div>
+          <div class="transport-setting">
+            <label for="transpose">Transpose <span>(demi-tons)</span></label>
+            <div class="stepper">
+              <button aria-label="Baisser la transposition" data-step="transpose" data-delta="-1" title="Baisser la transposition">−</button>
+              <input id="transpose" type="number" min="-48" max="48" inputmode="numeric">
+              <button aria-label="Augmenter la transposition" data-step="transpose" data-delta="1" title="Augmenter la transposition">+</button>
+            </div>
+          </div>
+        </div>
+        <button id="record" class="button record-button"><span data-icon="mic"></span><span>Enregistrer</span></button>
+      </div>
+
+      <div class="timeline-scroll" id="timeline-scroll">
+        <div class="timeline" id="timeline"></div>
+      </div>
+
+      <div class="inspector" id="inspector"></div>
+      <div class="record-strip" id="record-strip" hidden>
+        <span class="live-dot"></span><strong id="record-label">Enregistrement</strong><canvas id="waveform" width="500" height="35" aria-hidden="true"></canvas><time id="record-time">00:00</time>
+      </div>
+    </section>
+
+    <div class="studio-footer">
+      <span><span data-icon="hard-drive"></span> <span id="storage-label">Vos prises restent sur cet appareil.</span></span>
+      <span class="keyboard-hint"><kbd>Espace</kbd> Lecture / pause</span>
+    </div>
+    <p id="notice" class="notice" role="status" hidden></p>
+  </main>
+
+  <dialog id="add-dialog" class="studio-dialog">
+    <div class="dialog-head"><div><h2>Ajouter une piste</h2><p>Choisissez une piste de voix ou un instrument virtuel.</p></div><button class="icon-button" data-close aria-label="Fermer"><span data-icon="x"></span></button></div>
+    <div id="instrument-options" class="instrument-options"></div>
+  </dialog>
+
+  <dialog id="projects-dialog" class="studio-dialog">
+    <div class="dialog-head"><div><h2>Mes idées</h2><p>Vos sessions enregistrées sur cet appareil.</p></div><button class="icon-button" data-close aria-label="Fermer"><span data-icon="x"></span></button></div>
+    <div id="project-options" class="project-options"></div>
+    <form id="new-project" class="project-form">
+      <label for="new-name">Nouvelle idée</label>
+      <div><input id="new-name" required maxlength="60" placeholder="Nom de l’idée"><button class="button primary" type="submit"><span data-icon="plus"></span>Créer</button></div>
+    </form>
+  </dialog>
+
+  <input id="audio-file" type="file" accept="audio/*,.m4a,.wav,.webm,.mp3,.ogg" hidden>
+  <script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register(new URL('./sw.js', document.baseURI)).catch(error => {
+      console.warn('Le mode hors ligne est indisponible.', error);
+    });
+  }, { once: true });
+}
+</script>
+</body>
+</html>
